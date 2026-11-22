@@ -16,6 +16,13 @@ import re
 SHANGHAI = timezone(timedelta(hours=8), 'Asia/Shanghai')
 DAYS = ('MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU')
 RETRY_OUTCOMES = {'not_updated', 'release_unqualified', 'network_transient', 'detail_incomplete'}
+# These are search results, not authorization to deliver an uncertain episode.
+SEARCH_OUTCOMES = {
+    'latest_unresolved': 'detail_incomplete',
+    'no_nyaa_release_for_target': 'not_updated',
+    'release_unqualified': 'release_unqualified',
+    'subtitle_unqualified': 'release_unqualified',
+}
 STOP_OUTCOMES = {'pre_airing', 'hiatus', 'blocked', 'identity_ambiguous',
                  'permission_denied', 'permanent_failure', 'tls_failure', 'read_only_done'}
 
@@ -93,13 +100,13 @@ def plan_retry(data):
     if now < start:
         raise ValueError('window_not_started')
     end = start + timedelta(days=7)
+    outcome = SEARCH_OUTCOMES.get(data['outcome'], data['outcome'])
     result = {key: data[key] for key in ('automation_id', 'scope_hash', 'regular_rrule', 'timezone')}
     result.update(window_start=start.isoformat(), window_end=end.isoformat(), attempt=attempt,
-                  outcome=data['outcome'], desired_rrule=data['regular_rrule'], next_retry_at=None,
+                  outcome=outcome, desired_rrule=data['regular_rrule'], next_retry_at=None,
                   next_attempt=None, action='restore_regular', requires_saved_intent=True,
                   observed_rrule=data.get('current_rrule', data['regular_rrule']))
     weekly_fields(result['observed_rrule'])
-    outcome = data['outcome']
     if outcome in {'completed', 'cleanup_pending'}:
         result.update(action='drain_outbox', reason=outcome)
     elif outcome == 'client_recovery':

@@ -81,21 +81,34 @@ request for the Agent to act, not a claim that Python performed deletion.
 The existing planner handles only one weekly time in Asia/Shanghai, with at most
 three four-hour retries. Other DSH timing kinds or zones keep the saved schedule
 without this automatic retry optimization; report that limit, never reinterpret
-their times. Task snapshots mark `retry_supported` explicitly. Memory lives under
-the returned `memory_directory/memory.md`, not Codex automation storage.
+their times. Task snapshots mark `retry_supported` explicitly. For such an
+unsupported task, report the specific timing limit and use `close --interactive`
+to finish retrieval under the original timing. Memory lives under the returned
+`memory_directory/memory.md`, not Codex automation storage.
 
-For supported tasks, SNAPSHOT.json normalizes active/paused/ended and a weekly
-rule for `scheduled_watch.py plan/prepare/verify`. Save the plan and read it back
-as the durable intent before editing. After `prepare`, use:
+For a standalone weekly task with `retry_supported=true`, use the fresh
+`task-snapshot` output for the automation ID, prompt hash, current rule and
+timezone. Take the regular rule, window and attempt from verified task memory
+and the due-time check. Pass these using `start --schedule-context CONTEXT.json`
+as described in [scheduled-run.md](scheduled-run.md). A higher episode number
+whose release is still unconfirmed needs another evidence check.
+
+The scheduled close returns the plan for this run. Save it in the task's
+memory directory and read it back as the durable intent before editing.
+After the shared `prepare` step, use the same plan and a fresh snapshot:
 
 ```sh
-python scripts/dsh_host.py retry-edit --plan "RUN_DIR/PLAN.json" --snapshot "RUN_DIR/SNAPSHOT.json" --saved-intent "RUN_DIR/SAVED_INTENT.json"
+python scripts/dsh_host.py retry-edit --plan "RUN_DIR/schedule-plan.json" --snapshot "RUN_DIR/SNAPSHOT.json" --saved-intent "RUN_DIR/SAVED_INTENT.json"
 ```
 
 This rechecks the intent, prompt hash, current rule, revision and snapshot freshness,
 then supplies the full DTSTART + RRULE and guarded arguments for native schedule_edit.
-Only call it when `update_required`. Read the actual DSH task back, recreate the
-snapshot and run the existing `verify`; refresh inventory. No new retry child is
-created. If DSH changed the rule, paused the task or rejects the update, stop and
-report it. A scheduled message/lastDelivery is trigger evidence, not current time,
-release publication, successful execution or qBittorrent acceptance.
+Only call it when `update_required`. Read the actual DSH task back with
+`schedule_view`, recreate the snapshot and refresh inventory. Its UTC
+`scheduledAt` must match the planned retry instant, including the date. Complete the
+pending search by repeating the original close with `--schedule-snapshot
+RUN_DIR/SNAPSHOT.json --saved-intent RUN_DIR/SAVED_INTENT.json`. If DSH changed
+the rule, paused the task or rejects the update, retain the pending run and
+report the reason. Do not create a retry child. A scheduled message/lastDelivery
+is trigger evidence, not current time, release publication, successful execution
+or qBittorrent acceptance.

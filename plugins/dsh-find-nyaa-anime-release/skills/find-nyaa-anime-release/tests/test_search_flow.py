@@ -1,7 +1,9 @@
 """Replay full pages through the mechanical flow, retaining semantic boundaries."""
 import copy
+import hashlib
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -297,6 +299,139 @@ def test_exact_episode_is_locked(tmp_path):
     flow.details(state, run, ['2165948'], client=client)
     with pytest.raises(ValueError, match='target_episode_conflict'):
         flow.finish(state, run, decision(client), client=client)
+
+
+@pytest.fixture
+def scheduled_track(tmp_path):
+    state = tmp_path / 'state.json'
+    repo = StateRepository(state)
+    repo.command('fixture-tv', 'create_track', identity={
+        'title': 'Fixture TV', 'aliases': [], 'season': 2, 'provider_bindings': {}})
+    prompt = 'Check the latest regular episode of Fixture TV season two.'
+    window = datetime.now(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
+    day = ('MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU')[window.weekday()]
+    rule = f'RRULE:FREQ=WEEKLY;BYDAY={day};BYHOUR=0;BYMINUTE=0'
+    context = dict(automation_id='fixture-task', scope_hash=hashlib.sha256(prompt.encode()).hexdigest(),
+                   timezone='Asia/Shanghai', regular_rrule=rule, current_rrule=rule,
+                   window_start=window.isoformat(), attempt=0)
+    repo.command('fixture-tv', 'append_outbox_action', owner={
+        'automation_id': context['automation_id'], 'scope_hash': context['scope_hash'],
+        'target_track_ids': ['fixture-tv'], 'cleanup_policy': 'delete_when_all_targets_completed'})
+    return state, context, dict(id='fixture-task', prompt=prompt, rrule=rule, status='ACTIVE')
+
+
+def test_provisional_higher_episode_keeps_evidence_until_retry_verified(scheduled_track, monkeypatch):
+    state, context, snapshot = scheduled_track
+    before = state.read_bytes()
+    original_listing = flow.raw.listing
+
+    def listing(*args, **kwargs):
+        result = original_listing(*args, **kwargs)
+        result['rows'] = [dict(row, title=f'Fixture TV S02E{episode:02d}')
+                          for row, episode in zip(result['rows'], (9, 8))]
+        result.update(row_count=2, later_pages=[])
+        return result
+
+    monkeypatch.setattr(flow.raw, 'listing', listing)
+    context_file = state.with_name('context.json')
+    context_file.write_text(json.dumps(context), encoding='utf-8')
+    flags = ['--state', str(state), 'start', '--track-id', 'fixture-tv', '--intent', 'latest_regular',
+             '--schedule-context', str(context_file), '--query', 'Fixture TV', '--pages', '1']
+    result = flow.execute(flow.parser().parse_args(flags), client=Replay())
+    run = Path(result['run'])
+    assert [row[1] for row in result['listings'][0]['values']] == ['Fixture TV S02E09', 'Fixture TV S02E08']
+    reason = 'Episode 8 matches the official listing. The higher upload has no independently verified numbering yet.'
+    close_args = (state, run, 'latest_unresolved', reason)
+    pending = flow.close(*close_args)
+    assert pending['status'] == 'schedule_pending'
+    plan = pending['plan']
+    assert (plan['action'], plan['reason'], plan['next_attempt']) == ('retry', 'detail_incomplete', 1)
+    assert flow.close(*close_args)['plan'] == plan
+    resumed = flow.execute(flow.parser().parse_args(flags), client=None)
+    assert resumed['run'] == str(run) and resumed['plan'] == plan
+    flow.cleanup(StateRepository(state), run=run)
+    assert (run / 'listing-1.json').is_file()
+    assert (run / 'session.json').is_file()
+    assert state.read_bytes() == before
+    with pytest.raises(ValueError, match='schedule_not_applied'):
+        flow.close(*close_args, schedule_snapshot=snapshot, saved_intent=plan)
+    assert (run / 'listing-1.json').is_file()
+    snapshot['rrule'] = plan['desired_rrule']
+    with pytest.raises(ValueError, match='durable_intent_required'):
+        flow.close(*close_args, schedule_snapshot=snapshot, saved_intent={**plan, 'attempt': 3})
+    assert flow.close(*close_args)['plan'] == plan
+    final = flow.close(*close_args, schedule_snapshot=snapshot, saved_intent=plan)
+    assert final['status'] == 'latest_unresolved'
+    assert final['schedule_receipt']['status'] == 'schedule_verified'
+    assert final['schedule_receipt']['plan_id'] == plan['plan_id']
+    assert not run.exists()
+    assert state.read_bytes() == before
+
+
+def test_interactive_close_on_unowned_track_preserves_original_behavior(tmp_path):
+    state, _, initial = setup(tmp_path, pages=1)
+    run = Path(initial['run'])
+    result = flow.close(state, run, 'latest_unresolved', 'Episode numbering awaits more detail.')
+    assert result['status'] == 'latest_unresolved'
+    assert not run.exists()
+
+
+def test_owned_track_legacy_close_cannot_silently_finish_weekly_search(scheduled_track):
+    state, context, _ = scheduled_track
+    result = flow.start(state, track_id='fixture-tv', intent='latest_regular',
+                        query='Fixture TV', pages=1, client=Replay())
+    run = Path(result['run'])
+    reason = 'There is no listing for a new episode in this window.'
+    try:
+        response = flow.close(state, run, 'no_nyaa_release_for_target', reason)
+    except ValueError as error:
+        assert 'schedule' in str(error)
+    else:
+        assert response['status'] == 'schedule_context_required'
+    assert (run / 'listing-1.json').is_file()
+    pending = flow.close(state, run, 'no_nyaa_release_for_target', reason, schedule_context=context)
+    assert pending['status'] == 'schedule_pending'
+    assert pending['plan']['next_attempt'] == 1
+
+
+def test_concrete_identity_conflict_can_stop_only_with_distinct_evidence(scheduled_track):
+    state, context, _ = scheduled_track
+    result = flow.start(state, track_id='fixture-tv', intent='latest_regular', schedule_context=context,
+                        query='Fixture TV', pages=1, client=Replay())
+    run = Path(result['run'])
+    args = state, run, 'identity_ambiguous', 'Official and distributor catalogues assign the same identifier to different works.'
+    official = {'source': 'https://official.example/catalogue/101', 'value': 'Fixture TV season two'}
+    other = {'source': 'https://provider.example/catalogue/101', 'value': 'Fixture TV recap special'}
+    for insufficient in ([], [official], [official, official], [official, {**other, 'value': official['value']}]):
+        with pytest.raises(ValueError):
+            flow.close(*args, conflict_evidence=insufficient)
+        assert (run / 'listing-1.json').is_file()
+    pending = flow.close(*args, conflict_evidence=[official, other])
+    assert pending['status'] == 'schedule_pending'
+    assert pending['plan']['reason'] == 'identity_ambiguous'
+    assert pending['plan']['action'] == 'restore_regular'
+    assert pending['plan']['next_retry_at'] is None
+    assert flow.close(*args)['plan'] == pending['plan']
+
+
+@pytest.mark.parametrize('error,reason,action', [
+    (TimeoutError('timed out'), 'network_transient', 'retry'),
+    (PermissionError('denied by host'), 'permission_denied', 'restore_regular'),
+])
+def test_scheduled_close_uses_request_failure_before_semantic_label(scheduled_track, monkeypatch, error, reason, action):
+    state, context, _ = scheduled_track
+
+    def failed_listing(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(flow.raw, 'listing', failed_listing)
+    result = flow.start(state, track_id='fixture-tv', intent='latest_regular', schedule_context=context,
+                        query='Fixture TV', pages=1, client=Replay())
+    assert result['status'] == 'search_incomplete'
+    assert result['errors'][0]['scheduled_outcome'] == reason
+    pending = flow.close(state, result['run'], 'latest_unresolved', 'No complete listing.')
+    assert pending['status'] == 'schedule_pending'
+    assert (pending['plan']['reason'], pending['plan']['action']) == (reason, action)
 
 
 @pytest.mark.parametrize('unclassified', [False, True])

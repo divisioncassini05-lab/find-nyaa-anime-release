@@ -180,6 +180,36 @@ def test_retry_emits_full_rule_and_revision_guard():
     assert 'prompt' not in args and 'target' not in args and 'active' not in args
 
 
+def test_unverified_higher_episode_requires_dsh_schedule_readback():
+    from scheduled_watch import plan_retry, verify_application
+
+    now = NOW + timedelta(hours=2, minutes=1, seconds=31)
+    before = host.task_snapshot({'observed_at': now.isoformat(), 'task': task()}, now)
+    plan = plan_retry({'automation_id': before['id'], 'scope_hash': before['scope_hash'],
+                       'regular_rrule': before['rrule'], 'timezone': before['timezone'],
+                       'window_start': '2026-11-07T22:00:00+08:00', 'now': now.isoformat(),
+                       'attempt': 0, 'outcome': 'latest_unresolved'})
+    saved = dict(plan)
+    with pytest.raises(ValueError, match='schedule_not_applied'):
+        verify_application(plan, before, saved)
+    args = host.retry_edit(plan, before, saved, now)['arguments']
+    assert args['rrule'].startswith('DTSTART;TZID=Asia/Shanghai:20261108T020200\n')
+    updated_task = task(kind='rrule', rrule=args['rrule'], updatedAt=now.isoformat(),
+                        scheduledAt='2026-11-07T18:02:00.000Z')
+    after = host.task_snapshot({'observed_at': now.isoformat(), 'task': updated_task}, now)
+    receipt = verify_application(plan, after, saved)
+    assert (receipt['status'], receipt['plan_id']) == ('schedule_verified', plan['plan_id'])
+    wrong_week = {**updated_task, 'scheduledAt': '2026-11-14T18:02:00.000Z'}
+    later = host.task_snapshot({'observed_at': now.isoformat(), 'task': wrong_week}, now)
+    with pytest.raises(ValueError, match='retry_date_not_applied'):
+        verify_application(plan, later, saved)
+    updated_task['rrule'] = args['rrule'].replace('Asia/Shanghai', 'Europe/Berlin')
+    other_zone = host.task_snapshot({'observed_at': now.isoformat(), 'task': updated_task}, now)
+    assert other_zone['rrule'] == after['rrule']
+    with pytest.raises(ValueError, match='retry_requires_single_weekly_asia_shanghai_rule'):
+        verify_application(plan, other_zone, saved)
+
+
 @pytest.mark.parametrize('change', ['revision', 'scope', 'paused', 'stale', 'intent'])
 def test_retry_rejects_unsafe_updates(change):
     now = NOW + timedelta(hours=2)

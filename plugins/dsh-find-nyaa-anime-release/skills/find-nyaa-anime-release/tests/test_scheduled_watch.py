@@ -39,6 +39,24 @@ def test_minute_resolution_rounds_up():
     assert plan['next_retry_at'] == '2026-10-02T02:01:00+08:00'
 
 
+@pytest.mark.parametrize('search_status,reason', [
+    ('latest_unresolved', 'detail_incomplete'),
+    ('no_nyaa_release_for_target', 'not_updated'),
+    ('release_unqualified', 'release_unqualified'),
+    ('subtitle_unqualified', 'release_unqualified'),
+])
+def test_raw_negative_search_outcomes_always_reach_limited_retry(search_status, reason):
+    rule = 'RRULE:FREQ=WEEKLY;BYDAY=SA;BYHOUR=23;BYMINUTE=0'
+    original = context(outcome=search_status, regular_rrule=rule, current_rrule=rule,
+                       window_start='2026-11-21T23:00:00+08:00',
+                       now='2026-11-21T23:01:31+08:00')
+    plan = plan_retry(original)
+    assert (plan['reason'], plan['action'], plan['next_attempt']) == (reason, 'retry', 1)
+    assert plan['next_retry_at'] == '2026-11-22T03:02:00+08:00'
+    assert plan_retry({**original, 'attempt': 3})['reason'] == 'retry_exhausted'
+    assert plan_retry({**original, 'now': '2026-11-28T22:00:00+08:00'})['reason'] == 'next_regular_check_due'
+
+
 @pytest.mark.parametrize('attempt', [0,1,2,3])
 def test_three_retry_cap(attempt):
     plan = plan_retry(context(attempt=attempt))

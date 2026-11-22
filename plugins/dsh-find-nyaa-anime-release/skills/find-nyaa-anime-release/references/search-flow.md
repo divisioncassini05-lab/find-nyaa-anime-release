@@ -165,3 +165,9 @@ validated and cleanup runs once after all results. If no candidate can be offere
 use `close --run "RUN" --status latest_unresolved --reason "EVIDENCE-BASED REASON"`
 (or `no_nyaa_release_for_target`, `release_unqualified`, `subtitle_unqualified` only
 when complete evidence supports it). Failed requests stay incomplete.
+## Standalone weekly searches
+
+Weekly scheduled searches carry their verified context from start through close as described in
+[scheduled-run.md](scheduled-run.md). A negative close returns an outstanding schedule plan until
+the host readback verifies it. For a manual or check-only latest search on an automation-owned
+track, use `close --interactive` to finish the interactive lookup.

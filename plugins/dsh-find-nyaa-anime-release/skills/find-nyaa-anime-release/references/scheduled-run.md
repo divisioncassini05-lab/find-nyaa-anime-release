@@ -47,6 +47,11 @@ DSH 计划消息的触发时间是触发时间，不是等待后的当前时间�
 ## 3. 检索与交付
 
 读取 [search-flow.md](search-flow.md)，用 start、details、finish 完成检索。
+支持有限补查的周更下载任务，先按步骤 2 核验任务归属，把本窗口参数写入托管工作目录的
+`CONTEXT.json`。字段见 [scheduled-retry.md](scheduled-retry.md)。运行
+`search_flow.py start --schedule-context CONTEXT.json`，同时传原有 track、intent、质量及查询参数。
+将返回的 run 路径随本窗口记入任务记忆，重入时先接续该 run 已生成的补查计划。
+仅查/磁力等只读任务和手动检索继续使用各自的收尾规则。
 脚本负责目录、分页、固定字段、鲜活验证和收尾；Agent 阅读每条原标题，判断
 作品、集数、版本和必要的详情。其他专题仅在该分支出现时加载。
 
@@ -65,11 +70,23 @@ DSH 计划消息的触发时间是触发时间，不是等待后的当前时间�
 永久失败不盲目补查；客户端失败只恢复原 operation。
 上周已处理的集数不能证明本窗口成功。只读任务用 read_only_done 结束窗口。
 
+例如官网列到第 8 集，另有一条标作第 9 集的上传，缺少独立发布佐证。暂缓交付，
+用 `close --status latest_unresolved --reason "具体待核实的集数及证据"`。此结果自动归为
+`detail_incomplete`。明确指向两个不相容作品身份或集数映射的正面证据才可使用
+`identity_ambiguous --conflict-evidence FILE`，文件为两个对象的数组，各含独立的
+`source`、该来源实际断言的 `value`。官网尚无新条目、暂缺标题或字幕均属证据缺失。
+
+失败请求尚未解决时，用 `close --status search_incomplete --reason "失败请求和阶段"`
+保留实际请求的错误分类。`schedule_context_required` 表示旧入口仍须向同一次 close
+补传本窗口的 `--schedule-context`。收到 `schedule_pending` 后执行
+[保存意图、更新及读回](scheduled-retry.md)，直到 close 返回 `schedule_receipt`。
+宿主拒绝、计划写入失败或回读不一致时，保留 run、报告失败，按补查规则恢复。
+
 出现最终集证据或清理请求才读 completion.md。只有整个固定范围的官方完结证据
 和最终集 accepted receipt 都齐全，才能按 outbox 删除所属任务和本地记录。
 只清本次范围及必要关联目标，不删除视频、字幕或客户端任务。
 
-search_flow 的 finish/close 已自动收尾；使用旧原子命令的正常结束才执行 `watch.py cleanup --run RUN_DIR`；
+search_flow 的 finish 或已核验的 close 自动清理本次文件；使用旧原子命令的正常结束才执行 `watch.py cleanup --run RUN_DIR`；
 交付成功由脚本清理，未完成操作/未持久化回执保留。临时文件只放托管 run_dir。
 无变化且无需行动时安静；交付、补查安排/耗尽、失败、完结简短通知。
 只报告工具确认的状态，区分已加入客户端、下载完成和已观看。

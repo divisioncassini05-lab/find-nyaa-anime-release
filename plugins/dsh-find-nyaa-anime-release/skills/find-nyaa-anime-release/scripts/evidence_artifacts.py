@@ -4,7 +4,7 @@ Only indexed files below the evidence root can ever be removed. State, receipts,
 external input files and artifacts referenced by uncommitted operations are excluded.
 """
 from __future__ import annotations
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import json
 import uuid
@@ -152,6 +152,19 @@ def cleanup(repo, *, review=None, run=None, expired=False, purge_tracks=None):
             if index.is_symlink() or not _inside(index.resolve(),base):
                 continue
             data = json.loads(index.read_text(encoding='utf-8'))
+            session_path = index.parent / 'session.json'
+            if 'session.json' in data['files'] and session_path.is_file() and not session_path.is_symlink():
+                try:
+                    session = json.loads(session_path.read_text(encoding='utf-8-sig'))
+                    pending = session.get('schedule_close') if isinstance(session, dict) else None
+                    awaiting_schedule = pending and not session.get('schedule_receipt') and (
+                        datetime.now(timezone.utc) < datetime.fromisoformat(pending['plan']['window_end']))
+                except (OSError, ValueError, KeyError, TypeError):
+                    awaiting_schedule = True  # Keep this run available for repair.
+                if awaiting_schedule:
+                    retained += len(data['files'])
+                    retained_owned += int(bool(purge_tracks and index.parent in exclusive_runs))
+                    continue
             remaining = []
             for name in data['files']:
                 lexical = index.parent / name

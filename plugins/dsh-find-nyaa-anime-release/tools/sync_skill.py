@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +92,18 @@ def rebuild(source, output_root=None, *, emit=True):
         "                        results.append({'track_id': tid, 'outbox_id': item['outbox_id'], 'status': 'panel_record_retained'})\n"
         '                        continue\n'))
     edit('scripts/scheduled_watch.py', lambda text: text.replace('Agent calls automation_update', 'Agent calls schedule_edit'))
+    edit('scripts/scheduled_watch.py', lambda text: replace_once(text,
+        "def validate_intent(plan, snapshot, saved_intent):\n",
+        "def validate_intent(plan, snapshot, saved_intent):\n"
+        "    if snapshot.get('retry_supported') is False:\n"
+        "        raise ValueError('retry_requires_single_weekly_asia_shanghai_rule')\n"))
+    edit('scripts/scheduled_watch.py', lambda text: replace_once(text,
+        "    return {'status':'schedule_verified'",
+        "    if 'raw_task' in snapshot and plan['next_retry_at']:\n"
+        "        due = snapshot['raw_task'].get('scheduledAt')\n"
+        "        if not isinstance(due, str) or timestamp(due) != timestamp(plan['next_retry_at']):\n"
+        "            raise ValueError('retry_date_not_applied')\n"
+        "    return {'status':'schedule_verified'"))
     edit('scripts/watch_v3/cli.py', lambda text: replace_once(text,
         "q.add_argument('--qbittorrent-save-path', type=Path)",
         "q.add_argument('--qbittorrent-save-path', help='Client-side path; kept verbatim for remote Web API')"))
@@ -142,6 +155,11 @@ def rebuild(source, output_root=None, *, emit=True):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, destination)
     search_guide = (source / 'references/search-flow.md').read_text(encoding='utf-8')
+    # Panel timers authorize individual checks and retain their native timing.
+    search_guide, removed = re.subn(r'^## Standalone weekly searches\n.*?(?=^## |\Z)', '',
+                                    search_guide, flags=re.MULTILINE | re.DOTALL)
+    if removed != 1:
+        raise ValueError('Review panel routing after standalone scheduling guidance changed')
     search_guide = search_guide.replace('python -X utf8 scripts/search_flow.py',
         'python -X utf8 scripts/dsh_panel_run.py --plan-id ID search')
     search_guide = search_guide.replace(' --track-id TRACK_ID --intent latest_regular', '')

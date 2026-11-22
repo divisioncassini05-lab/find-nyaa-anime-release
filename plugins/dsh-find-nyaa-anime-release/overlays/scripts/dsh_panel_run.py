@@ -501,6 +501,11 @@ def execute_search(args, plan):
     from quality_review import policy_from_args
     from types import SimpleNamespace
     values = search_flow.parser().parse_args(['--state', str(args.state), *args.args])
+    # The panel's Run and timer both authorize a single check. Timing edits
+    # belong to its native plan service, outside the shared search command.
+    if any(getattr(values, field, None) is not None
+           for field in ('schedule_context', 'schedule_snapshot', 'saved_intent')):
+        raise ValueError('panel_schedule_managed_by_plan')
     values.state = args.state
     binding = {key: plan.get(key) for key in ('id', 'revision', 'trackId', 'title', 'season',
                'bangumiSubjectId', 'mode', 'tier', 'requireZh', 'enqueue')}

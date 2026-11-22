@@ -1,3 +1,17 @@
+# Build verification: 0.2.13
+
+- Scheduled negative searches now compute the bounded retry decision and keep
+  their evidence through persistence and scheduler readback. Re-entering an
+  interrupted attempt returns its original plan. The DSH adapter checks the
+  actual timezone support and next trigger date supplied by the native scheduler.
+- Replays cover a confirmed episode 8 and an uncorroborated episode 9, removal
+  of the scheduling context from a legacy command, an unapplied schedule edit,
+  duplicate entry, exhaustion, the weekly boundary and genuine identity conflict.
+  Panel timers continue to follow their configured native timing.
+- Verification uses offline release fixtures and scheduler snapshots, the
+  shared Python suites, DSH adapter and Node tests, reproducible skill sync,
+  and byte comparison of the packed npm payload against the working tree.
+
 # Build verification: 0.2.12
 
 - A watched collection with missing episode marks remains synchronizable. Finale

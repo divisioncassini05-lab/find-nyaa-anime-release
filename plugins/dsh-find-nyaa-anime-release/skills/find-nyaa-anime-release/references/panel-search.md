@@ -7,6 +7,10 @@ saved quality policy, checks the live plan on each stage, and records validated
 finds. Do not call the core script directly for a panel task. Do not add policy
 flags to override the saved plan.
 
+The panel's timer, like its Run button, authorizes one search. Timing changes
+belong to the panel. Omit the standalone weekly task's scheduler context and
+receipt options even when using the wrapper's `--scheduled` flag.
+
 `search start` without a query is read-only, including optional Bangumi sync.
 Actual searches write evidence and panel history under the returned `write_directory`
 (normally outside the DSH profile workspace). Use DSH's **full-access session mode**

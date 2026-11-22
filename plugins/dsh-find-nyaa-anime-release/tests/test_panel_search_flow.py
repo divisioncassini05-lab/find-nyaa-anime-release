@@ -34,6 +34,20 @@ def call(state, capsys, *args):
     return code, json.loads(capsys.readouterr().out)
 
 
+@pytest.mark.parametrize('automatic', [False, True])
+def test_panel_rejects_standalone_schedule_context_and_receipts(tmp_path, monkeypatch, automatic):
+    state, _, client = prepared(tmp_path, monkeypatch)
+    prefix = ['--state', str(state), '--plan-id', 'wanted']
+    if automatic:
+        prefix.append('--scheduled')
+    close = ['close', '--run', 'unused', '--status', 'latest_unresolved', '--reason', 'await episode evidence']
+    for command in (['start', '--schedule-context', 'foreign.json'],
+                    [*close, '--schedule-snapshot', 'foreign.json', '--saved-intent', 'intent.json']):
+        with pytest.raises(ValueError, match='panel_schedule_managed_by_plan'):
+            panel.main([*prefix, 'search', *command])
+    assert client.calls == []
+
+
 def test_no_query_start_never_writes_or_attempts_optional_sync(tmp_path, monkeypatch, capsys):
     state, plan, client = prepared(tmp_path, monkeypatch)
     def forbidden(*args, **kwargs):

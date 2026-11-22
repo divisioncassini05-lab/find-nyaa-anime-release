@@ -21,6 +21,10 @@ retry_due、intent 和 applied_receipt；不保存另一份追番进度。
 不另造子任务或 shell 定时器。
 
 调用 `python scripts/scheduled_watch.py plan --input RUN_DIR/SCHEDULE_INPUT.json`。
+定时检索的 `start --schedule-context FILE` 接收以下字段中的 automation_id、scope_hash、
+regular_rrule、current_rrule、timezone、window_start、attempt。负向 close 用真实时间自动
+调用同一 planner，原子保存决定并返回 `plan` 和 `plan_path`。重入优先读取本窗口记忆中的
+run 并重复原 close。每次在实际应用前都要把完整 plan 保存到本任务记忆再读回。
 输入字段：
 
 - automation_id、scope_hash：当前已验证归属；timezone 固定 Asia/Shanghai。
@@ -55,6 +59,13 @@ already_applied 直接读回确认，不重复修改。然后用 automation_upda
 snapshot 是工具/实际配置中的 id、prompt、rrule、status；saved-intent 必须从已保存
 记忆重新读取。调用超时但读回一致时确认已应用；不一致则明确未确认，保留意图
 以便后续恢复，不创建第二个任务。人工修改 prompt/暂停任务时停止旧意图重放。
+
+search_flow 返回的 `schedule_pending` 是待办。prepare 使用 `plan_path`；更新后取得实际
+snapshot，把从宿主任务记忆读回的 intent 作为单独 JSON 文件，向原 close 追加
+`--schedule-snapshot SNAPSHOT.json --saved-intent SAVED_INTENT.json`。它核验 ID、范围、
+状态与实际时点，返回 `schedule_receipt` 后清理证据。将回执存入本任务记忆。
+原补查已过期且实际配置仍为原计划时，先向原 close 加上述两个参数及 `--replan`；
+保存新的意图，再 prepare、应用、核验。已实际执行的次数由原窗口记忆决定。
 
 若保存意图失败，不应用临时计划；若先前已有临时计划，则通过 app 工具恢复常规，
 分别报告恢复是否成功。调度成功但回执保存失败时保留先前 intent；下次先读回校对。
