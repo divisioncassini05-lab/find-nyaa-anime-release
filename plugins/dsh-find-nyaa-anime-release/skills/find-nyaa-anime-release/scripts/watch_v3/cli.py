@@ -298,6 +298,9 @@ def run(argv=None):
         return 6 if result.get('status') in {'available_enqueue_failed','accepted_receipt_commit_failed','recovery_failed','recovery_required','blocked'} else 0
     except Exception as exc:
         failure = {'status':'workflow_error', 'error_type':type(exc).__name__, 'error':str(exc)}
+        from evidence_artifacts import WorkspaceUnavailable
+        if isinstance(exc, WorkspaceUnavailable):
+            failure.update(stage='workspace', scheduled_outcome='workspace_unavailable')
         from .bangumi_client import BangumiError, setup_hint
         if isinstance(exc, BangumiError):
             failure['status'] = 'bangumi_sync_failed'

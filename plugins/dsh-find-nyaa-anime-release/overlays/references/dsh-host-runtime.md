@@ -89,7 +89,7 @@ to finish retrieval under the original timing. Memory lives under the returned
 For a standalone weekly task with `retry_supported=true`, use the fresh
 `task-snapshot` output for the automation ID, prompt hash, current rule and
 timezone. Take the regular rule, window and attempt from verified task memory
-and the due-time check. Pass these using `start --schedule-context CONTEXT.json`
+and the due-time check. Pass these using `start --schedule-context -`
 as described in [scheduled-run.md](scheduled-run.md). A higher episode number
 whose release is still unconfirmed needs another evidence check.
 

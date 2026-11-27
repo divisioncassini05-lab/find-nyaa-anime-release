@@ -45,9 +45,8 @@ heartbeat 的 current_time_iso 是触发时间，不是等待后的当前时间�
 ## 3. 检索与交付
 
 读取 [search-flow.md](search-flow.md)，用 start、details、finish 完成检索。
-支持有限补查的周更下载任务，先按步骤 2 核验任务归属，把本窗口参数写入托管工作目录的
-`CONTEXT.json`。字段见 [scheduled-retry.md](scheduled-retry.md)。运行
-`search_flow.py start --schedule-context CONTEXT.json`，同时传原有 track、intent、质量及查询参数。
+支持有限补查的周更下载任务，先按步骤 2 核验任务归属，通过 UTF-8 JSON 标准输入传入本窗口参数。字段见 [scheduled-retry.md](scheduled-retry.md)。运行
+`search_flow.py start --schedule-context -`，同时传原有 track、intent、质量及查询参数。
 将返回的 run 路径随本窗口记入任务记忆，重入时先接续该 run 已生成的补查计划。
 仅查/磁力等只读任务和手动检索继续使用各自的收尾规则。
 脚本负责目录、分页、固定字段、鲜活验证和收尾；Agent 阅读每条原标题，判断
@@ -63,9 +62,7 @@ heartbeat 的 current_time_iso 是触发时间，不是等待后的当前时间�
 检索失败也进入收尾：按工具返回的 outcome（连接失败用 transport.scheduled_outcome）
 及本窗口状态，读取 [scheduled-retry.md](scheduled-retry.md) 调用只读 planner；
 需要变更计划时由 app 工具修改原任务，不能在报告网络失败后跳过这一阶段。
-未更新、无合格资源、临时网络或详情不完整可 4 小时后补查，最多 3 次，
-不跨下次常规检查；成功或耗尽恢复常规。已确认未开播/停播、歧义、权限拒绝、
-永久失败不盲目补查；客户端失败只恢复原 operation。
+未更新、无合格资源、详情暂缺，以及交付前可能恢复的环境或网络故障，都按四小时、最多三次补查，同一窗口共用次数。明确拒绝授权、认证或证书错误、已核实的身份冲突、官方停播或未开播时结束本窗口。客户端可能已收到提交时先按原 operation 恢复。
 上周已处理的集数不能证明本窗口成功。只读任务用 read_only_done 结束窗口。
 
 例如官网列到第 8 集，另有一条标作第 9 集的上传，缺少独立发布佐证。暂缓交付，

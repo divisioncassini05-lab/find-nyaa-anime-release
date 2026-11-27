@@ -94,7 +94,9 @@ same/different-track concurrency. Run `pytest -q -p no:cacheprovider`.
 ## Temporary evidence lifecycle
 
 `evidence_artifacts.py` owns indexed files below the tracking state's
-`.cache/evidence` directory. `workspace` creates one UUID run per retrieval;
+`.cache/evidence` directory and its managed sibling `.cache/evidence-fallback`.
+A new run tries the sibling if it cannot create and register its workspace in the preferred location.
+`workspace` creates one UUID run per retrieval;
 relative/root-Download output filenames are redirected to managed scratch space.
 The CLI reports the actual output path. Successful delivery and recovery clean
 owned evidence; failure retains uncommitted-operation references. Ended runs can

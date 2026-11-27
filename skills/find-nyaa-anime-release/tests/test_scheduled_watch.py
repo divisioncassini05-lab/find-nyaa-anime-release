@@ -26,7 +26,8 @@ def snapshot(**overrides):
                 model='preserved', **overrides)
 
 
-@pytest.mark.parametrize('reason', ['not_updated','release_unqualified','network_transient','detail_incomplete'])
+@pytest.mark.parametrize('reason', ['not_updated','release_unqualified','network_transient','detail_incomplete',
+                                    'workspace_unavailable','runtime_access_unavailable','approval_timeout'])
 def test_retry_crosses_midnight(reason):
     plan = plan_retry(context(outcome=reason))
     assert plan['action'] == 'retry' and plan['next_attempt'] == 1

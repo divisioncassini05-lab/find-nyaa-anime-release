@@ -18,7 +18,7 @@ from anime_release import raw_evidence as raw
 from anime_release.models import WorkflowError
 from anime_release.reviewed import VIDEO
 from anime_release.storage import atomic_json, file_lock
-from evidence_artifacts import new_workspace, register, root, cleanup
+from evidence_artifacts import WorkspaceUnavailable, new_workspace, register, roots, cleanup
 from http_transport import TransportError, error_code, scheduled_outcome
 from quality_review import bounds, policy_from_args, validate_policy
 from runtime_paths import DEFAULT_STATE
@@ -89,7 +89,8 @@ def checked_show(repo, track_id):
 def load_session(state, run, binding=None, *, closing=False):
     need(not Path(run).is_symlink(), 'owned_run_required')
     run = Path(run).resolve()
-    need(run.is_relative_to(root(state).resolve()) and run != root(state).resolve(), 'owned_run_required')
+    managed_roots = tuple(base.resolve() for base in roots(state))
+    need(any(run.is_relative_to(base) and run != base for base in managed_roots), 'owned_run_required')
     need(not Path(run).is_symlink(), 'owned_run_required')
     need(read(run / '.run.json').get('state') == str(Path(state).resolve()), 'run_state_mismatch')
     session = read(run / 'session.json')
@@ -152,21 +153,22 @@ def check_schedule_context(context, show, intent):
 
 def resume_pending_close(state, track_id, context, binding, *, exclude=None):
     """Recover a lost tool response before searching or planning the same attempt again."""
-    for path in root(state).glob('*/session.json'):
-        if path.parent == exclude or path.is_symlink() or path.parent.is_symlink():
-            continue
-        try:
-            previous = read(path)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(previous, dict) or previous.get('track_id') != track_id or previous.get('binding') != binding:
-            continue
-        pending = previous.get('schedule_close')
-        old = previous.get('schedule_context') or {}
-        if not pending or any(old.get(key) != context[key] for key in
-                              ('automation_id', 'scope_hash', 'window_start', 'attempt')):
-            continue
-        return close(state, path.parent, pending['status'], pending['reason'], binding=binding)
+    for base in roots(state):
+        for path in base.glob('*/session.json'):
+            if path.parent == exclude or path.is_symlink() or path.parent.is_symlink():
+                continue
+            try:
+                previous = read(path)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(previous, dict) or previous.get('track_id') != track_id or previous.get('binding') != binding:
+                continue
+            pending = previous.get('schedule_close')
+            old = previous.get('schedule_context') or {}
+            if not pending or any(old.get(key) != context[key] for key in
+                                  ('automation_id', 'scope_hash', 'window_start', 'attempt')):
+                continue
+            return close(state, path.parent, pending['status'], pending['reason'], binding=binding)
     return None
 
 
@@ -196,7 +198,15 @@ def start(state, *, track_id=None, title=None, query=None, pages=2, intent='next
                 'next': 'Choose distinctive verified work aliases (usually the romanized release name); batch them as repeated --query arguments. Interpret season markers from titles, not fragile query suffixes. Query stages write evidence: use host-approved access to write_directory.'}
     need(intent != 'specific_episode' or type(episode) is int and episode > 0, 'target_episode_required')
     need(not package or isinstance(scope, dict) and scope.get('kind') == intent, 'package_scope_required')
-    run = new_workspace(state)
+    try:
+        run = new_workspace(state)
+    except WorkspaceUnavailable:
+        if schedule_context is None:
+            raise
+        plan = plan_retry({**schedule_context, 'now': datetime.now(timezone.utc).isoformat(),
+                           'outcome': 'workspace_unavailable'})
+        return {'status': 'schedule_pending', 'stage': 'workspace', 'run': None, 'plan': plan,
+                'next': 'Persist this plan in task memory, prepare the update, read back the scheduler and verify using --bundle-stdin.'}
     session = {'kind': 'semantic-search-session', 'binding': binding, 'policy': policy,
                'track_id': show['track_id'] if show and not package else None,
                'identity_revision': show['identity_revision'] if show and not package else None,
@@ -466,11 +476,13 @@ def finish(state, run, decision, *, binding=None, client=None, enqueue=False, de
 
 
 def negative_outcome(status, errors, conflict):
+    if status == 'approval_refused':
+        return 'permission_denied'
     if errors:
-        # A single permanent or permission error prevents a blind transient retry.
+        # Preserve explicit access and trust failures when requests have mixed outcomes.
         outcomes = {e.get('scheduled_outcome', 'permanent_failure') for e in errors}
         return next(code for code in ('permission_denied', 'tls_failure', 'permanent_failure',
-                                      'network_transient') if code in outcomes)
+                                      'runtime_access_unavailable', 'network_transient') if code in outcomes)
     if status == 'identity_ambiguous':
         need(isinstance(conflict, list) and len(conflict) == 2 and all(
             isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k].strip()
@@ -588,7 +600,7 @@ def parser():
     f.add_argument('--legal-ok', action='store_true')
     client_args(f)
     c = sub.add_parser('close'); c.add_argument('--run', type=Path, required=True)
-    c.add_argument('--status', choices=[*SEARCH_OUTCOMES, 'identity_ambiguous', 'search_incomplete'], required=True)
+    c.add_argument('--status', choices=[*SEARCH_OUTCOMES, 'identity_ambiguous', 'search_incomplete', 'approval_refused'], required=True)
     c.add_argument('--reason', required=True)
     c.add_argument('--schedule-context', type=Path)
     c.add_argument('--interactive', action='store_true')
@@ -605,7 +617,8 @@ def execute(args, *, binding=None, client=None):
                      pages=args.pages, intent=args.intent, episode=args.episode, policy=policy_from_args(args),
                      scope=json.load(sys.stdin) if args.scope_stdin else read(args.scope) if args.scope else None,
                      binding=binding, client=client,
-                     schedule_context=read(args.schedule_context) if args.schedule_context else None)
+                     schedule_context=(json.load(sys.stdin) if str(args.schedule_context) == '-' else
+                                       read(args.schedule_context) if args.schedule_context else None))
     if args.command == 'collect':
         return collect(args.state, args.run, query=args.query, pages=args.pages, binding=binding, client=client)
     if args.command == 'details':
@@ -633,8 +646,15 @@ def run(argv=None, *, binding=None):
     except (OSError, ValueError) as error:
         code = str(error)
         result = {'status': 'search_failed', 'error': code if re.fullmatch(r'[a-z][a-z0-9_]{0,79}', code) else type(error).__name__}
-        if isinstance(error, PermissionError):
-            result.update(error='permission_denied', path=error.filename, next_action='use_host_approved_access_or_stop')
+        if isinstance(error, WorkspaceUnavailable):
+            result.update(stage='workspace', scheduled_outcome='workspace_unavailable')
+        elif isinstance(error, PermissionError):
+            result.update(error='permission_denied', path=error.filename)
+            if args.command in {'start', 'collect', 'details', 'view'}:
+                result.update(scheduled_outcome='runtime_access_unavailable',
+                              next_action='resume_in_authorized_context_or_plan_bounded_retry')
+            else:
+                result['next_action'] = 'inspect_saved_operation_and_schedule_before_retry'
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
     if result.get('schedule_receipt'):
         return 0

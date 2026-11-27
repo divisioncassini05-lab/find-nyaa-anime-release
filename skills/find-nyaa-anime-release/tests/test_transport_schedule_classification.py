@@ -20,7 +20,7 @@ def test_interrupted_connection_gets_bounded_retry(code):
 @pytest.mark.parametrize('earlier,expected', [
     ('tls_certificate_verification_failed','tls_failure'),
     ('tls_user_context_unavailable','tls_failure'),
-    ('permission_denied','permission_denied'),
+    ('permission_denied','runtime_access_unavailable'),
 ])
 def test_security_failure_is_not_hidden_by_later_generic_handshake(earlier, expected):
     assert scheduled_outcome('tls_handshake_failed', [{'code':earlier}]) == expected

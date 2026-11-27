@@ -114,7 +114,7 @@ def test_native_error_does_not_leak_proxy_passwords():
     assert failure.value.code == 'tls_certificate_verification_failed'
 
 
-@pytest.mark.parametrize('status,outcome', [(503, 'network_transient'),
+@pytest.mark.parametrize('status,outcome', [(503, 'network_transient'), (429, 'network_transient'), (408, 'network_transient'),
     (407, 'permission_denied'), (403, 'permanent_failure')])
 def test_native_http_failure_preserves_cause(status, outcome):
     result = subprocess.CompletedProcess([], 22, stdout=b'',

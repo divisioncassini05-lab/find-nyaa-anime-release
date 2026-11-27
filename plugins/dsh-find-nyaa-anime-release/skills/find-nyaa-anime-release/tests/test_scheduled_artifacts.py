@@ -1,11 +1,31 @@
 """Temporary repositories, captured review and fake clients only."""
 import json
+from pathlib import Path
 
 from evidence_artifacts import new_workspace, register, cleanup
 from test_watch_v3 import make_repo, mock_client, fake_validator
 from watch_v3.workflow import Workflow, Request
 from watch_v3.evidence import QualityPolicy
 from watch_v3.clients import ClientFailure
+
+
+def test_workspace_falls_back_when_preferred_root_denies_child_creation(tmp_path, monkeypatch):
+    import evidence_artifacts
+
+    preferred = tmp_path / 'evidence'
+    fallback = tmp_path / 'evidence-fallback'
+    monkeypatch.setattr(evidence_artifacts, 'roots', lambda state=None: (preferred, fallback))
+    mkdir = Path.mkdir
+
+    def deny_preferred(self, *args, **kwargs):
+        if self == preferred:
+            raise PermissionError('simulated protected evidence root')
+        return mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'mkdir', deny_preferred)
+    run = new_workspace(tmp_path / 'state.json')
+    assert run.parent == fallback
+    assert (run / '.run.json').is_file()
 
 
 def run_evidence(repo):

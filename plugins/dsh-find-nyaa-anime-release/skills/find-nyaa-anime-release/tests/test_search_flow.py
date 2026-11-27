@@ -320,6 +320,52 @@ def scheduled_track(tmp_path):
     return state, context, dict(id='fixture-task', prompt=prompt, rrule=rule, status='ACTIVE')
 
 
+@pytest.mark.parametrize('blocked_roots', [1, 2])
+def test_scheduled_start_with_locked_evidence(scheduled_track, monkeypatch, capsys, blocked_roots):
+    import io
+    import sys
+    from evidence_artifacts import roots
+    import scheduled_watch
+
+    state, context, snapshot = scheduled_track
+    primary, fallback = roots(state)
+    primary.mkdir(parents=True, exist_ok=True)
+    blocked = {primary} if blocked_roots == 1 else {primary, fallback}
+    mkdir = Path.mkdir
+
+    def enforce_permissions(path, *args, **kwargs):
+        if path.parent in blocked or path in blocked:
+            raise PermissionError('directory is read-only')
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'mkdir', enforce_permissions)
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(context)))
+    args = flow.parser().parse_args(['--state', str(state), 'start', '--track-id', 'fixture-tv',
+                                    '--intent', 'latest_regular', '--schedule-context', '-',
+                                    '--query', 'Fixture TV', '--pages', '1'])
+    result = flow.execute(args, client=Replay())
+    if blocked_roots == 1:
+        run = Path(result['run'])
+        assert result['status'] == 'listings_ready' and run.parent == fallback
+        assert flow.load_session(state, run)[1]['schedule_context'] == context
+        flow.cleanup(StateRepository(state), run=run)
+        assert not run.exists()
+        return
+
+    assert result['status'] == 'schedule_pending' and result['run'] is None
+    plan = result['plan']
+    assert (plan['outcome'], plan['action'], plan['next_attempt']) == ('workspace_unavailable', 'retry', 1)
+    saved = json.loads(json.dumps(plan))
+    bundle = dict(plan=plan, saved_intent=saved, snapshot=snapshot)
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(bundle)))
+    assert scheduled_watch.main(['prepare', '--bundle-stdin', '--now', context['window_start']]) == 0
+    assert json.loads(capsys.readouterr().out)['status'] == 'update_required'
+    snapshot['rrule'] = plan['desired_rrule']
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(bundle)))
+    assert scheduled_watch.main(['verify', '--bundle-stdin']) == 0
+    assert json.loads(capsys.readouterr().out)['status'] == 'schedule_verified'
+
+
 def test_provisional_higher_episode_keeps_evidence_until_retry_verified(scheduled_track, monkeypatch):
     state, context, snapshot = scheduled_track
     before = state.read_bytes()
@@ -416,7 +462,7 @@ def test_concrete_identity_conflict_can_stop_only_with_distinct_evidence(schedul
 
 @pytest.mark.parametrize('error,reason,action', [
     (TimeoutError('timed out'), 'network_transient', 'retry'),
-    (PermissionError('denied by host'), 'permission_denied', 'restore_regular'),
+    (PermissionError('socket temporarily unavailable'), 'runtime_access_unavailable', 'retry'),
 ])
 def test_scheduled_close_uses_request_failure_before_semantic_label(scheduled_track, monkeypatch, error, reason, action):
     state, context, _ = scheduled_track

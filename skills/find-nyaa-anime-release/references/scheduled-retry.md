@@ -34,10 +34,12 @@ run 并重复原 close。每次在实际应用前都要把完整 plan 保存到�
 - attempt：本次实际检查编号，主检查 0、补查 1–3。
 - outcome：not_updated / release_unqualified / network_transient / detail_incomplete；
   检索连接失败优先采用工具的 transport.scheduled_outcome，不根据 TLS 字样一概停止。
-  握手中断/EOF 可归 network_transient；证书、身份上下文和权限失败仍不可盲目补查。
+  握手中断、HTTP 408/429/500 等临时服务错误归 network_transient。检索进程的系统访问错误归 runtime_access_unavailable。优先在已授权的上下文接续本次检索。
   latest_already_handled 只有 current_window_release_verified=true 才结束窗口。
   该布尔值需要本窗口目标已发布并处理的证据，不能只看 handled progress 或
   新上传了旧集；缺乏证据视为仍未更新。
+- 两个托管目录都暂时不可写归 workspace_unavailable。宿主审批超时且确认尚未提交资源时用 approval_timeout。两者和 runtime_access_unavailable 均使用同一窗口的四小时、最多三次预算。用户或宿主明确拒绝时用 permission_denied，已有 run 则用 close --status approval_refused 并记录具体拒绝。任何可能已提交的操作先走原操作恢复。
+- start 可用 --schedule-context - 从标准输入接收上下文。若返回 schedule_pending 且 run 为空，把返回的 plan 保存到任务记忆，再用 prepare/verify --bundle-stdin 从标准输入接收 plan、实际 snapshot 和从记忆读回的 saved_intent，prepare 同时传 --now。如宿主在脚本启动前超时，用 plan --input - 从标准输入计算。两种入口都须核验实际调度、保存回执；没有 run 时无需 close。已保存意图的重入先核验并接续原计划。
 - delivered 另需 accepted_and_committed=true。其他结果可用 pre_airing、hiatus、
   blocked、identity_ambiguous、permission_denied、permanent_failure、tls_failure、
   client_recovery、finale_pending_evidence、completed、cleanup_pending、read_only_done。

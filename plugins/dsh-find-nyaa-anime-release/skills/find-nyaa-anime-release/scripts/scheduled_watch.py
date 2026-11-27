@@ -10,12 +10,14 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
+import sys
 from pathlib import Path
 import re
 
 SHANGHAI = timezone(timedelta(hours=8), 'Asia/Shanghai')
 DAYS = ('MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU')
-RETRY_OUTCOMES = {'not_updated', 'release_unqualified', 'network_transient', 'detail_incomplete'}
+RETRY_OUTCOMES = {'not_updated', 'release_unqualified', 'network_transient', 'detail_incomplete',
+                  'workspace_unavailable', 'runtime_access_unavailable', 'approval_timeout'}
 # These are search results, not authorization to deliver an uncertain episode.
 SEARCH_OUTCOMES = {
     'latest_unresolved': 'detail_incomplete',
@@ -193,8 +195,9 @@ def main(argv=None):
     gate.add_argument('--now', help='Test/replay clock; omit for the live current time.')
     for command in ('prepare', 'verify'):
         sub = commands.add_parser(command)
+        sub.add_argument('--bundle-stdin', action='store_true', help='Read plan, snapshot and saved_intent as one JSON object')
         for name in ('plan', 'snapshot', 'saved-intent'):
-            sub.add_argument('--'+name, type=Path, required=True)
+            sub.add_argument('--'+name, type=Path)
         if command == 'prepare':
             sub.add_argument('--now', required=True)
     args = parser.parse_args(argv)
@@ -204,9 +207,18 @@ def main(argv=None):
         if args.command == 'gate':
             result = trigger_gate(args.rrule, args.now or datetime.now(SHANGHAI).isoformat(), args.due_at)
         elif args.command == 'plan':
-            result = plan_retry(read(args.input))
+            result = plan_retry(json.load(sys.stdin) if str(args.input) == '-' else read(args.input))
         else:
-            values = (read(args.plan), read(args.snapshot), read(args.saved_intent))
+            paths = (args.plan, args.snapshot, args.saved_intent)
+            if args.bundle_stdin:
+                if any(paths):
+                    raise ValueError('use_bundle_or_files')
+                bundle = json.load(sys.stdin)
+                values = (bundle['plan'], bundle['snapshot'], bundle['saved_intent'])
+            else:
+                if not all(paths):
+                    raise ValueError('plan_snapshot_and_saved_intent_required')
+                values = tuple(read(path) for path in paths)
             result = prepare_update(*values, args.now) if args.command == 'prepare' else verify_application(*values)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

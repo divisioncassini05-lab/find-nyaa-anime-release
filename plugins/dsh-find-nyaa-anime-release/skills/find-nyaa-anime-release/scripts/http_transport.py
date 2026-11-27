@@ -24,12 +24,16 @@ _CA_OVERRIDES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA
 def scheduled_outcome(code, attempts):
     """Connection interruption does not itself establish a certificate failure."""
     codes = {code} | {item.get('code') for item in attempts}
-    if codes & {'permission_denied', 'http_407'}:
+    if 'http_407' in codes:
         return 'permission_denied'
     if codes & {'tls_certificate_verification_failed', 'tls_certificate_verify_failed',
                 'tls_user_context_unavailable'}:
         return 'tls_failure'
-    if code in {'tls_unexpected_eof', 'tls_handshake_failed', 'timeout', 'dns_failed',
+    if codes & {'http_401', 'http_403'}:
+        return 'permanent_failure'
+    if 'permission_denied' in codes:
+        return 'runtime_access_unavailable'
+    if code in {'http_408', 'http_429', 'http_500', 'tls_unexpected_eof', 'tls_handshake_failed', 'timeout', 'dns_failed',
                 'connection_failed', 'response_incomplete', 'proxy_dns_failed',
                 'http_502', 'http_503', 'http_504'}:
         return 'network_transient'

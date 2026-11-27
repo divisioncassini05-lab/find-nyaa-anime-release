@@ -1,3 +1,16 @@
+# Build verification: 0.2.14
+
+- Scheduled searches use the sibling managed cache when workspace creation fails.
+  If both roots deny a new run, the planner returns a bounded retry before retrieval.
+  An explicit refusal ends the window. Search-stage access errors, rate limiting,
+  and pre-submission approval timeouts use the existing three-retry budget.
+- Offline verification passed 808 core Python tests, 923 DSH Python tests and
+  319 Node tests. Each Python suite skipped three tests and excluded one live
+  test. Five optional host integration tests were skipped in Node.
+- Four regression cases ran against the installed Codex modules with local
+  fixtures, covering a locked primary root, two locked roots, a network timeout
+  and an unavailable socket. Scheduler readback used fixtures.
+
 # Build verification: 0.2.13
 
 - Scheduled negative searches now compute the bounded retry decision and keep

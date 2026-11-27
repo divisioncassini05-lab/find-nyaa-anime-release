@@ -36,7 +36,7 @@
     },
     {
       "path": "references/architecture-v3.md",
-      "sha256": "046cb3bca9974b823633b9712d32023bcdee5e36372cb74f1c23971e2b4215c9"
+      "sha256": "a4f294907c0a33d6860b4dfa51cc0f566ae502b32bf5c3bb95565231dca7d701"
     },
     {
       "path": "references/bangumi-sync.md",
@@ -80,11 +80,11 @@
     },
     {
       "path": "references/scheduled-retry.md",
-      "sha256": "a812884ad3617bafead895dcaf193c6b96614219be4ab583e724963eb0b61a68"
+      "sha256": "664114bf8e42eaa93dc62320cdf5634b78ba6fc7faa5ba6fdcd03f275b072f5a"
     },
     {
       "path": "references/scheduled-run.md",
-      "sha256": "60ce8e7e6742b8e44c4f00597eb3e278841d4b1f82e6b46b662c828b254ec28f"
+      "sha256": "2c62ac7bd61eeb4b36890bbae40262b599416027ce28244524396f6c6ec7b05e"
     },
     {
       "path": "references/search-flow.md",
@@ -232,7 +232,7 @@
     },
     {
       "path": "scripts/evidence_artifacts.py",
-      "sha256": "599e9e71bc8386fcce1be80ca963064ddb201e30be1d4f7acf1313a760b7a5cf"
+      "sha256": "543925a1de2fcdb836eafc67960f1ec8a7dbfb24e83b35d318c7f8ccb7e270ca"
     },
     {
       "path": "scripts/failure_recovery.py",
@@ -248,7 +248,7 @@
     },
     {
       "path": "scripts/http_transport.py",
-      "sha256": "1ca9e7ac5e99cd2d41027d17eefac9eac8da390aff323664f8b329a84a79ecd9"
+      "sha256": "b0c739b9f836727a9ecba11963b9369bfbd624a1937298410abbe9136655347a"
     },
     {
       "path": "scripts/identity_adapter.py",
@@ -644,7 +644,7 @@
     },
     {
       "path": "scripts/scheduled_watch.py",
-      "sha256": "459ceb97a2ea7bfca7a0a643f056dfbe13b09a848f9129e7e8a08f9f15bd1062"
+      "sha256": "31e7029481de7fd7ef36e3bc9125cf6631de2b00d21bf3cea5567975e13cd196"
     },
     {
       "path": "scripts/search_dependencies/opencc/NOTICE.txt",
@@ -792,7 +792,7 @@
     },
     {
       "path": "scripts/search_flow.py",
-      "sha256": "5c773a4bdaed79b1138fad59c05ae586da8bf7e2057568ca215ae786a96ceef7"
+      "sha256": "63f4d29fdbfafade3563c00f57f459fa04638dffd73aaac06a5b9a88cd287633"
     },
     {
       "path": "scripts/search_identity.py",
@@ -852,7 +852,7 @@
     },
     {
       "path": "scripts/watch_v3/cli.py",
-      "sha256": "e2c925a01292dcd0d4e8766e30692f7f4f7864001bc2b69cba42d85261eb4b8b"
+      "sha256": "fcd701641a7a8fd0bc92e85ece71a6d6c73aef1fa9faf74ff2d6044978d7cdc0"
     },
     {
       "path": "scripts/watch_v3/clients.py",
@@ -996,7 +996,7 @@
     },
     {
       "path": "tests/test_http_transport.py",
-      "sha256": "a04dd5dc9514d87ae76f73e3c7a3d066a12666af2cd0ee77fe4d2ac80bf47f0d"
+      "sha256": "43783acaa136c269f175b6cbc2ac422b6abd09b44325faf44eed2b07e467afd2"
     },
     {
       "path": "tests/test_latest_identity_regression.py",
@@ -1056,15 +1056,15 @@
     },
     {
       "path": "tests/test_scheduled_artifacts.py",
-      "sha256": "f9c80a08a84f68637b5acf3c0bb088278ff6e879f4ce822ff6c4f46963b986aa"
+      "sha256": "8dccbb789358e7ccf85aec25f82f5c295904c82b8fffa4f1b1f976f591c6bb2b"
     },
     {
       "path": "tests/test_scheduled_watch.py",
-      "sha256": "78791daf308abb02723d96cdc9b664f7c9ffad7f675918b093ae33a214f8301a"
+      "sha256": "e3f19aaec62ef7f268aec1d5d095902c28855eb2668cdfb7268fa2340d01c03b"
     },
     {
       "path": "tests/test_search_flow.py",
-      "sha256": "7acef066ab7bb4aabc6349cb5a22064ddc5869149796ed1a5f33276688579054"
+      "sha256": "bd23266ba0934153c33e54e1d86ab7a8a58482386e625e43c3314d13235214f3"
     },
     {
       "path": "tests/test_search_identity.py",
@@ -1080,7 +1080,7 @@
     },
     {
       "path": "tests/test_transport_schedule_classification.py",
-      "sha256": "e00dea13d8f78d4dda6696a5e2033d4c4eade98474cb0aace5d569eb017278b6"
+      "sha256": "258e6b974d8da6537e73bf10bb543ebee1a1ed8fa6e6e61370f6b850d230af98"
     },
     {
       "path": "tests/test_watch_v3.py",
