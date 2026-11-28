@@ -435,3 +435,21 @@ body[data-ds-dark-theme] .anime-night-fauna,html[data-theme='dark'] .anime-night
   .anime-panel .anime-inbox-row { padding:16px 10px; }
   .anime-panel .anime-inbox-secondary { gap:18px; }
 }
+.anime-panel .wb-section{margin:20px 0;border-top:1px solid var(--ap-line)}
+.anime-panel .wb-section h3,.anime-panel .wb-section>summary{font-weight:650;margin:12px 0}
+.anime-panel .wb-section small{color:var(--ap-muted)}
+.anime-panel .wb-entry{display:flex;align-items:center;gap:14px;padding:14px;background:var(--ap-surface);border-bottom:1px solid var(--ap-line)}
+.anime-panel .wb-entry[data-section="active"]{padding-block:8px}
+.anime-panel .wb-body{flex:1;min-width:0;overflow-wrap:anywhere}
+.anime-panel .wb-body small{display:block;margin-block:3px}
+.anime-panel .wb-body fieldset{border:0;margin:6px 0;padding:0}
+.anime-panel .wb-body label,.anime-panel .wb-actions summary{display:flex;align-items:center;gap:6px}
+.anime-panel .wb-body progress{accent-color:var(--ap-accent);max-width:100%}
+.anime-panel .wb-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
+.anime-panel .wb-actions details{position:relative}
+.anime-panel .wb-actions details>div{position:absolute;right:0;top:100%;z-index:3;background:var(--ap-modal);border:1px solid var(--ap-line);padding:5px;min-width:110px}
+.anime-panel .wb-actions details button{width:100%}
+.anime-panel .anime-footer{margin-bottom:max(150px,env(safe-area-inset-bottom))}
+@container (max-width:680px){.anime-panel .wb-entry{flex-wrap:wrap}.anime-panel .wb-actions{width:100%;justify-content:flex-start}}
+@media(max-width:680px){.anime-panel .wb-entry{flex-wrap:wrap}.anime-panel .wb-actions{width:100%;justify-content:flex-start}}
+@container (max-width:680px){.anime-panel .wb-actions details>div{left:0;right:auto}.anime-panel .wb-body fieldset{min-width:0}}

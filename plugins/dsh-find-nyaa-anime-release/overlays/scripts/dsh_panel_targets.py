@@ -27,21 +27,25 @@ def worklist(state, plan, through):
     saved = read(result_path(state, plan['id']), {})
     show = next((s for s in read(state, {}).get('shows', []) if s.get('track_id') == plan['trackId']), {})
     entries = verified_finds(saved, show)
-    recorded = sorted({r['episode'] for r in entries if r.get('scope') == 'regular'
-                       and type(r.get('episode')) is int and 1 <= r['episode'] <= through})
     accepted = {r.get('infoHash') for r in saved.get('completed', [])}
     accepted.update(h for h, v in saved.get('downloads', {}).items() if v.get('status') in {'download_submitted', 'completed'})
     accepted.update(op.get('info_hash') for op in show.get('operations', {}).values()
                     if op.get('receipt', {}).get('accepted') or op.get('committed'))
     # One reusable result per episode, not every alternate encode in its history.
+    delivered = set()
     choices = {}
     for entry in sorted(entries, key=lambda r: r.get('checkedAt') or ''):
-        if entry.get('episode') in recorded:
-            choices[entry['episode']] = entry
-    pending = [dict(episode=n, info_hash=r['infoHash']) for n, r in sorted(choices.items())
-               if r['infoHash'] not in accepted and compatible(r, plan)]
-    return {'status': 'targets_ready', 'through_episode': through, 'recorded_episodes': recorded,
-            'missing_episodes': [n for n in range(1, through + 1) if n not in set(recorded)],
+        n = entry.get('episode')
+        if entry.get('scope') != 'regular' or type(n) is not int or not 1 <= n <= through:
+            continue
+        if entry['infoHash'] in accepted:
+            delivered.add(n)
+        elif compatible(entry, plan):
+            choices[n] = entry
+    recorded = delivered.union(choices)
+    pending = [dict(episode=n, info_hash=choices[n]['infoHash']) for n in sorted(choices.keys() - delivered)]
+    return {'status': 'targets_ready', 'through_episode': through, 'recorded_episodes': sorted(recorded),
+            'missing_episodes': [n for n in range(1, through + 1) if n not in recorded],
             'pending_downloads': pending}
 
 

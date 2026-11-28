@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 import dsh_panel_run as panel
+from dsh_panel_policy import review_policy
 from dsh_panel_targets import worklist, allows_backfill
 from test_panel_execution import state, write
 
@@ -17,7 +18,7 @@ def missing_plan(state):
 
 def entry(n):
     return {'infoHash': f'{n:040x}', 'scope': 'regular', 'episode': n,
-            'reviewPath': 'review.json', 'qualityPolicy': {'tier': 'browse'}}
+            'reviewPath': 'review.json', 'qualityPolicy': review_policy({'tier':'browse'})}
 
 
 def test_new_follower_through_five_gets_all_five_without_cloud_or_state_writes(state, capsys):

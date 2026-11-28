@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { coverUrl, libraryItem, readBangumiLibrary, readBangumiMetadata, updateBangumiCollection, bangumiHandler } from '../host/bangumi.js';
@@ -215,4 +215,25 @@ test('watched collection cannot turn failed episode readback into success',()=>f
   };
   const result=await updateBangumiCollection({file,subjectId:123,collectionType:3,throughEpisode:2,preserveWatched:true,request});
   assert.equal(result.collectionType,2);assert.equal(result.progress,'pending');assert.equal(result.syncedEpisode,undefined);
+}));
+
+for (const start of [25,51]) test(`sequel starting at ${start} uses season-relative episode IDs`,()=>fixture(async(file,root)=>{
+  const watched=new Set([501]), patches=[];
+  await mkdir(path.join(root,'state.bangumi-library.json'));
+  const request=async(url,init)=>{
+    if(url.endsWith('/me')) return Response.json({id:7});
+    if(url.includes('/subjects/')) return Response.json({id:123,type:2,eps:3});
+    if(init.method==='POST') return new Response(null,{status:204});
+    if(init.method==='PATCH'){const ids=JSON.parse(init.body).episode_id; patches.push(ids);ids.forEach(id=>watched.add(id));return new Response(null,{status:204});}
+    if(url.includes('/episodes?')) return Response.json({total:4,data:[
+      ...[2,3,1].map(n=>({type:watched.has(500+n)?2:0,episode:{type:0,subject_id:123,sort:start+n-1+(start===51 && n>1?1:0),id:500+n}})),
+      {type:0,episode:{type:1,subject_id:123,sort:start,id:600}}]});
+    return Response.json({type:2});
+  };
+  const episode=await updateBangumiCollection({file,subjectId:123,collectionType:2,throughEpisode:2,request});
+  assert.equal(episode.epId,502);
+  assert.equal((await updateBangumiCollection({file,subjectId:123,collectionType:2,request})).progress,'synced');
+  assert.deepEqual(patches,[[502],[503]]);
+  const library=await readBangumiLibrary({file,request:async()=>Response.json({data:[row],total:1})});
+  assert.equal(library.status,'ready');assert.equal(library.items.length,1);
 }));

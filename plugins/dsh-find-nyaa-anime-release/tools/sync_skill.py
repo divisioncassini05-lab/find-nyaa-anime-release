@@ -56,7 +56,7 @@ def rebuild(source, output_root=None, *, emit=True):
         path.write_text(transform(path.read_text(encoding='utf-8-sig')), encoding='utf-8', newline='\n')
 
     edit('scripts/qbittorrent_submit.py', lambda text: replace_once(text,
-        'DEFAULT_SAVE_PATH = Path(r"C:\\User_data\\Download\\qBittorrent")\nDEFAULT_BACKUP_DIR = (\n'
+        'DEFAULT_SAVE_PATH = Path.home() / "Downloads" / "qBittorrent"\nDEFAULT_BACKUP_DIR = (\n'
         '    Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))\n'
         '    / "qBittorrent"\n    / "BT_backup"\n)',
         'from dsh_paths import download_directory, qb_backup_directory\n\n'

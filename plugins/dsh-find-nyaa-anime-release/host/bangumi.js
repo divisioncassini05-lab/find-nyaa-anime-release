@@ -1,4 +1,4 @@
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { statePath } from './paths.js';
@@ -39,11 +39,16 @@ async function readJson(file) {
   }
 }
 
-async function writeJson(file, value) {
-  await mkdir(path.dirname(file), { recursive: true });
+async function writeCache(file, value) {
   const temporary = `${file}.${randomUUID()}.tmp`;
-  await writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
-  await rename(temporary, file);
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
+    await rename(temporary, file);
+  } catch {
+    // The confirmed API result is authoritative; the local cache is disposable.
+    await unlink(temporary).catch(() => {});
+  }
 }
 
 async function readCache(file) {
@@ -144,25 +149,35 @@ async function apiJson(token, route, signal, request = bangumiRequest, payload, 
   catch { throw fail('bangumi_invalid_response'); }
 }
 
-async function completeEpisodes(token, subject, signal, request, expectedRegularEpisodes) {
-  const total = expectedRegularEpisodes ?? subject.eps;
-  if (!Number.isSafeInteger(total) || total < 1 || total > 1000) return 'unknown_total';
+async function syncRegularEpisodes(token, subject, count, whole, signal, request) {
+  if (!Number.isSafeInteger(count) || count < 1 || count > 1000) return { progress:'unknown_total' };
   const route = `/v0/users/-/collections/${subject.id}/episodes`;
-  const read = () => apiJson(token, `${route}?episode_type=0&limit=1000&offset=0`, signal, request);
-  const before = await read();
-  const valid = (page) => page?.total === total && Array.isArray(page.data) && page.data.length === total
-    && new Set(page.data.map((r) => r.episode?.id)).size === total
-    && new Set(page.data.map((r) => r.episode?.sort)).size === total
-    && page.data.every((r) => Number.isSafeInteger(r.episode?.id) && r.episode.id > 0
-      && r.episode.subject_id === subject.id && r.episode.type === 0
-      && Number.isSafeInteger(r.episode.sort) && r.episode.sort >= 1 && r.episode.sort <= total);
-  if (!valid(before)) return 'coverage_unconfirmed';
-  const ids = before.data.filter((r) => r.type !== 2).map((r) => r.episode.id);
-  if (ids.length) await apiJson(token, route, signal, request, { episode_id: ids, type: 2 }, 'PATCH');
-  const after = ids.length ? await read() : before;
-  const expected = new Set(before.data.map((r) => r.episode.id));
-  if (!valid(after) || after.data.some((r) => r.type !== 2 || !expected.has(r.episode.id))) throw fail('bangumi_progress_not_confirmed');
-  return 'synced';
+  async function readScope() {
+    const rows = [];
+    for (let offset = 0; offset < 1000; offset += 100) {
+      const page = await apiJson(token, `${route}?episode_type=0&limit=100&offset=${offset}`, signal, request);
+      if (!Array.isArray(page?.data)) throw fail('bangumi_invalid_page');
+      rows.push(...page.data);
+      if (rows.length >= page.total || page.data.length < 100) break;
+    }
+    const regular = rows.filter(r => r.episode?.type === 0 && r.episode.subject_id === subject.id)
+      .sort((a,b) => a.episode.sort - b.episode.sort);
+    const scope = regular.slice(0,count);
+    if (scope.length !== count || (whole && regular.length !== count)) return null;
+    const start = scope[0].episode.sort;
+    const fullList = whole || regular.length === subject.eps;
+    if (!regular.every((r,i) => Number.isSafeInteger(r.episode.id) && r.episode.id > 0 && Number.isSafeInteger(r.episode.sort)
+        && (fullList || i >= count || r.episode.sort === start+i) && (i === 0 || r.episode.sort !== regular[i-1].episode.sort))
+        || new Set(scope.map(r=>r.episode.id)).size !== count) return null;
+    return scope;
+  }
+  const before = await readScope();
+  if (!before) return { progress:'coverage_unconfirmed' };
+  const missing = before.filter(row=>row.type !== 2).map(row=>row.episode.id);
+  for (let i=0;i<missing.length;i+=100) await apiJson(token,route,signal,request,{episode_id:missing.slice(i,i+100),type:2},'PATCH');
+  const after = missing.length ? await readScope() : before;
+  if (!after || after.some((r,i)=>r.type !== 2 || r.episode.id !== before[i].episode.id)) throw fail('bangumi_progress_not_confirmed');
+  return { progress:'synced', ...(!whole && { epId:after.at(-1).episode.id }) };
 }
 
 export async function updateBangumiCollection({ file = statePath(), subjectId, collectionType, throughEpisode = null, expectedRegularEpisodes = null, preserveWatched = false, signal, request = bangumiRequest } = {}) {
@@ -194,55 +209,23 @@ export async function updateBangumiCollection({ file = statePath(), subjectId, c
   const after = await apiJson(token, `/v0/users/${encodeURIComponent(config.username)}/collections/${subjectId}`, signal, request);
   if (after.type !== collectionType) throw fail('bangumi_write_not_confirmed');
   let progress = 'not_requested';
-  let syncError;
+  let syncError, epId;
   if (collectionType === 2 || throughEpisode !== null) {
-    try { progress = throughEpisode === null ? await completeEpisodes(token, subject, signal, request, expectedRegularEpisodes)
-      : await syncThroughEpisode(token, subject, throughEpisode, signal, request); }
+    try { ({progress, epId} = await syncRegularEpisodes(token, subject, throughEpisode ?? expectedRegularEpisodes ?? subject.eps, throughEpisode === null, signal, request)); }
     catch (error) { progress = 'pending'; syncError = bangumiSyncError(error); }
     if (progress === 'synced') {
       const verified = await apiJson(token, `/v0/users/${encodeURIComponent(config.username)}/collections/${subjectId}`, signal, request);
       if (verified.type !== collectionType) throw fail('bangumi_write_not_confirmed');
     }
   }
-  const cached = await readJson(bangumiCachePath(file));
-  if (cached?.account_id === config.account_id) {
+  const cached = await readCache(bangumiCachePath(file));
+  if (cached?.account_id === config.account_id && Array.isArray(cached.items)) {
     const row = cached.items?.find((item) => item.subject_id === subjectId);
     if (row) { row.collection_type = collectionType; if (progress === 'synced') row.watched_count = throughEpisode === null ? expectedRegularEpisodes ?? subject.eps : Math.max(row.watched_count || 0, throughEpisode); }
     cached.checked_at = null;
-    await writeJson(bangumiCachePath(file), cached);
+    await writeCache(bangumiCachePath(file), cached);
   }
-  return { status: 'bangumi_collection_updated', collectionType, progress, ...(syncError ? { syncError } : {}), ...(preservedWatched ? { preservedWatched: true } : {}), ...(progress === 'synced' ? { syncedEpisode: throughEpisode ?? expectedRegularEpisodes ?? subject.eps } : {}) };
-}
-
-async function syncThroughEpisode(token, subject, through, signal, request) {
-  // Episode sort is the subject's numbering. Never use collection ep_status (books only).
-  const route = `/v0/users/-/collections/${subject.id}/episodes`;
-  const read = async () => {
-    const rows = [];
-    for (let offset = 0; offset < 1000; offset += 100) {
-      const page = await apiJson(token, `${route}?episode_type=0&limit=100&offset=${offset}`, signal, request);
-      if (!Array.isArray(page?.data)) throw fail('bangumi_invalid_page');
-      rows.push(...page.data);
-      if (rows.length >= page.total || page.data.length < 100) return rows;
-    }
-    throw fail('bangumi_invalid_page');
-  };
-  const select = (rows) => {
-    const result = [];
-    for (let number = 1; number <= through; number++) {
-      const matches = rows.filter((r) => r.episode?.type === 0 && r.episode.subject_id === subject.id && r.episode.sort === number);
-      if (matches.length !== 1 || !Number.isSafeInteger(matches[0].episode.id) || matches[0].episode.id <= 0) return null;
-      result.push(matches[0]);
-    }
-    return new Set(result.map((r) => r.episode.id)).size === through ? result : null;
-  };
-  const before = select(await read());
-  if (!before) return 'coverage_unconfirmed';
-  const ids = before.filter((r) => r.type !== 2).map((r) => r.episode.id);
-  for (let i = 0; i < ids.length; i += 100) await apiJson(token, route, signal, request, { episode_id: ids.slice(i, i + 100), type: 2 }, 'PATCH');
-  const after = ids.length ? select(await read()) : before;
-  if (!after || after.some((r, i) => r.type !== 2 || r.episode.id !== before[i].episode.id)) throw fail('bangumi_progress_not_confirmed');
-  return 'synced';
+  return { status: 'bangumi_collection_updated', collectionType, progress, ...(epId && {epId}), ...(syncError ? { syncError } : {}), ...(preservedWatched ? { preservedWatched: true } : {}), ...(progress === 'synced' ? { syncedEpisode: throughEpisode ?? expectedRegularEpisodes ?? subject.eps } : {}) };
 }
 
 const metadataPath = (file) => file.replace(/\.json$/u, '.bangumi-subjects.json');
@@ -293,7 +276,7 @@ export async function readBangumiLibrary({ file = statePath(), refresh = false, 
   const items = rows.map(libraryItem).filter(Boolean);
   const checkedAt = new Date().toISOString();
   signal?.throwIfAborted();
-  await commitForConnection(file, config, () => writeJson(cacheFile, { version: LIBRARY_VERSION, account_id: config.account_id, username: config.username,
+  await commitForConnection(file, config, () => writeCache(cacheFile, { version: LIBRARY_VERSION, account_id: config.account_id, username: config.username,
     checked_at: checkedAt, items }));
   return { status: 'ready', cached: false, account_id: config.account_id, username: config.username,
     checked_at: checkedAt, items: await withMetadata(items, file) };
@@ -329,7 +312,7 @@ export async function readBangumiMetadata({ file = statePath(), ids, signal, req
   }));
   signal?.throwIfAborted();
   // Cache only the current library's public metadata, never credentials or failed lookups.
-  await commitForConnection(file, config, () => writeJson(metadataPath(file), { version: 1, items: Object.fromEntries(Object.entries(entries).filter(([id]) => allowed.has(Number(id)))) }));
+  await commitForConnection(file, config, () => writeCache(metadataPath(file), { version: 1, items: Object.fromEntries(Object.entries(entries).filter(([id]) => allowed.has(Number(id)))) }));
   return { items, unresolved };
 }
 

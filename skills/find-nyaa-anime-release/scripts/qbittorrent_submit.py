@@ -28,7 +28,7 @@ from client_context import ClientContextError, require_context
 _DEFAULT_URLOPEN = urlopen
 
 
-DEFAULT_SAVE_PATH = Path(r"C:\User_data\Download\qBittorrent")
+DEFAULT_SAVE_PATH = Path.home() / "Downloads" / "qBittorrent"
 DEFAULT_BACKUP_DIR = (
     Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
     / "qBittorrent"

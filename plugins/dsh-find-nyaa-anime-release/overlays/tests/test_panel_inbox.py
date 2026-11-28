@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 import dsh_panel_run as panel
+from dsh_panel_policy import review_policy
 from dsh_panel_download import submit
 from test_panel_execution import write, state
 from test_quality_delivery_gate import fixture, fake_download
@@ -119,7 +120,7 @@ def test_regular_retry_uses_original_operation_and_not_search(state, tmp_path):
     folder.mkdir(parents=True, exist_ok=True)
     review_path = manifest(folder)
     panel.update_result(state, plans['plans'][0], {'finds': [{'infoHash': 'a' * 40, 'scope': 'regular',
-        'episode': 2, 'reviewPath': str(review_path), 'qualityPolicy': {'tier': 'browse'}}], 'completed': []})
+        'episode': 2, 'reviewPath': str(review_path), 'qualityPolicy': review_policy(plans['plans'][0])}], 'completed': []})
     client = mock_client()
     client.submit.side_effect = ClientFailure('handoff_unverified', retryable=True)
     validator = fake_validator(episode=2)
@@ -131,7 +132,8 @@ def test_regular_retry_uses_original_operation_and_not_search(state, tmp_path):
     assert {c.args[0].info_hash for c in client.submit.call_args_list} == {'a' * 40}
 
 
-def test_inbox_download_progress_requires_actual_completed_files(state, tmp_path):
+@pytest.mark.parametrize('mapped', [True, False])
+def test_inbox_download_progress_requires_actual_completed_files(state, tmp_path, mapped):
     from unittest.mock import Mock
     from watch_v3.clients import AcceptanceEvidence
     root = tmp_path / 'downloads'
@@ -139,7 +141,7 @@ def test_inbox_download_progress_requires_actual_completed_files(state, tmp_path
     write(state.with_suffix('.setup.json'), {'client': 'webapi', 'web_url': 'http://fake.invalid', 'download_directory': str(root)})
     panel.update_result(state, panel.load_plan(state, 'plan-1'), {'finds': [{'infoHash': 'a' * 40, 'episode': 2, 'scope': 'regular'}], 'completed': []})
     client = Mock()
-    torrent = {'progress': .43, 'amount_left': 2, 'save_path': str(root), 'state': 'downloading'}
+    torrent = {'progress': .43, 'amount_left': 2, 'save_path': str(root) if mapped else '/srv/qb/downloads', 'state': 'downloading'}
     client.inspect.side_effect = lambda h: AcceptanceEvidence(h, True, {'torrent': torrent})
     client._request.return_value = json.dumps([{'name': 'episode.mkv', 'size': 4, 'progress': 1}])
     with patch('watch_v3.clients.QbittorrentWebApiClient', return_value=client), patch.object(panel, 'files_complete', return_value=False):
@@ -147,9 +149,9 @@ def test_inbox_download_progress_requires_actual_completed_files(state, tmp_path
         assert first['download']['progress'] == .43
         assert first['completedDownloads'] == 0
         torrent.update(progress=1, amount_left=0)
-        assert panel.snapshot(state)['plan-1']['completedDownloads'] == 0
+        assert panel.snapshot(state)['plan-1']['completedDownloads'] == (0 if mapped else 1)
         (root / 'episode.mkv').write_bytes(b'test')
         complete = panel.snapshot(state)['plan-1']
         assert complete['download'] == {'status': 'completed', 'progress': 1}
         assert complete['completedEpisodes'] == [2]
-        assert client.inspect.call_count == 3
+        assert client.inspect.call_count == (3 if mapped else 2)

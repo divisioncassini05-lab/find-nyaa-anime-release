@@ -109,3 +109,19 @@ def test_package_scope_comes_from_bound_retained_ai_review(tmp_path, mutation):
     path.write_text(json.dumps(review), encoding='utf-8')
     entry = {'infoHash':'a'*40, 'scope':'season', 'reviewPath':str(path)}
     assert panel.package_regular_episodes(state,plan,entry) == (None if mutation else 24)
+
+
+def test_missing_episodes_use_current_policy_without_forgetting_receipts(tmp_path):
+    from dsh_panel_policy import review_policy
+    from dsh_panel_targets import worklist
+    state, plan = setup(tmp_path, mode='missing_episodes', tier='premium')
+    def candidate(n, letter, tier):
+        return dict(scope='regular', episode=n, infoHash=letter*40, reviewPath='kept',
+                    qualityPolicy=review_policy(dict(plan,tier=tier)))
+    entries = [candidate(1,'a','browse'), candidate(2,'b','browse'), candidate(3,'c','premium'),
+               candidate(3,'d','browse'), candidate(2,'e','premium')]
+    panel.update_result(state,plan,{'finds':entries,'downloads':{'b'*40:{'status':'download_submitted'}}})
+    work = worklist(state,plan,4)
+    assert work['recorded_episodes'] == [2,3]
+    assert work['missing_episodes'] == [1,4]
+    assert work['pending_downloads'] == [{'episode':3,'info_hash':'c'*40}]

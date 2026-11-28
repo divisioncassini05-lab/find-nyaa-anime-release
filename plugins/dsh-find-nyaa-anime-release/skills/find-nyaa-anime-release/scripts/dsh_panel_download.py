@@ -5,8 +5,10 @@ from pathlib import Path
 
 def compatible(entry, plan):
     policy = entry.get('qualityPolicy', {})
-    return (bool(entry.get('reviewPath')) and policy.get('tier') == plan.get('tier', 'browse')
-            and bool(policy.get('require_zh')) == bool(plan.get('requireZh')))
+    from dsh_panel_policy import review_policy
+    if not entry.get('reviewPath'):
+        return False
+    return policy in (review_policy(plan), review_policy(plan, fallback=True))
 
 
 def submit(state, plan_id, info_hash, *, client=None, validator=None, evidence_client=None):
@@ -27,12 +29,12 @@ def submit(state, plan_id, info_hash, *, client=None, validator=None, evidence_c
         review_path = Path(entry['reviewPath']).resolve()
         if not review_path.is_relative_to(file.parent.resolve()) or not review_path.is_file():
             return {'status': 'resource_review_required'}
-        if client is None:
-            args = parser().parse_args(['--state', str(state), 'recover', '--operation', 'panel'])
-            client = configured_client(args)
         status = 'download_pending'
         reason = accepted_hash = None
         try:
+            if client is None:
+                args = parser().parse_args(['--state', str(state), 'recover', '--operation', 'panel'])
+                client = configured_client(args)
             if entry['scope'] == 'regular':
                 repo = StateRepository(state)
                 show = repo.find(track_id=plan['trackId']) or {}
@@ -66,4 +68,7 @@ def submit(state, plan_id, info_hash, *, client=None, validator=None, evidence_c
             downloads[accepted_hash] = {'status': 'download_submitted'}
         downloads[info_hash] = {'status': status, 'checkedAt': datetime.now(timezone.utc).isoformat(), 'reason': reason}
         panel.update_result(state, plan, {'downloads': downloads})
+        if status == 'download_submitted':
+            from dsh_delivery_log import account
+            account(state, plan, entry)
         return {'status': status}

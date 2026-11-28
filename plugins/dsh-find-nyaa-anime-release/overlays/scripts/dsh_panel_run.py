@@ -13,6 +13,7 @@ import io
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from dsh_panel_policy import release_facts, review_policy, sync_mode
 from anime_release.storage import atomic_json, file_lock
 from dsh_paths import state_path, download_directory, qb_backup_directory
 
@@ -49,11 +50,11 @@ def plan_context(state, plan):
     from watch_v3.store import StateRepository
     show = StateRepository(state).find(track_id=plan['trackId'])
     saved = read(result_path(state, plan['id']), {})
-    policy = policy_from_args(SimpleNamespace(tier=plan['tier'], require_zh=plan['requireZh']))
+    policy = review_policy(plan)
     lower, upper = bounds(policy)
     package = plan['mode'] in {'season_batch', 'movie'}
     intent = 'latest_regular' if plan['mode'] == 'next_tracked' else plan['mode']
-    flags = ['--tier', plan['tier'], *(['--require-zh'] if plan['requireZh'] else [])]
+    flags = ['--tier', policy['tier'], *(['--require-zh'] if policy['require_zh'] else []), *(['--want-zh'] if policy['want_zh'] else []), *(['--allow-upward-compatibility'] if policy['allow_upward'] else [])]
     track = None
     pending = []
     if show:
@@ -142,6 +143,8 @@ def connection_revision(state):
 
 def ensure_watching(state, plan, subject_id=None):
     from datetime import datetime, timezone
+    if sync_mode(state) == 'read' or not state.with_suffix('.bangumi.json').exists():
+        return {}
     file = result_path(state, plan['id'])
     # Commands in one search share both success and failure results. A new plan
     # revision or changed credentials retries immediately; otherwise wait 5 minutes.
@@ -203,8 +206,17 @@ def record_found(report, *, show=None, review=None, review_path=None):
         from package_release import durable_review
         kept, _ = durable_review(review_path, review, file.parent / plan_id / entry['infoHash'])
         entry['reviewPath'] = str(kept)
+        retained = read(kept, {})
+        detail = read(Path(retained['detail_report']), {})
+        entry.update(release_facts(detail, review, report))
+        entry['regularEpisodes'] = (report.get('coverage') or {}).get('episodes')
+        entry['downgraded'] = entry['qualityPolicy'].get('tier') != plan.get('tier')
+        if entry['qualityPolicy'] not in (review_policy(plan), review_policy(plan, True)):
+            raise ValueError('panel_quality_policy_mismatch')
     with file_lock(file.with_suffix('.lock')):
         saved = read(file, {'version': 1, 'finds': [], 'completed': []})
+        if subject_id:
+            saved['bangumiSubjectId'] = subject_id
         saved['finds'] = [f for f in saved['finds'] if f['infoHash'] != entry['infoHash']] + [entry]
         atomic_json(file, saved)
     if subject_id and not plan.get('bangumiSubjectId'):
@@ -335,7 +347,9 @@ def snapshot(state):
                                     'status': 'downloading',
                                     'progress': progress if type(progress) in (int, float) and 0 <= progress <= 1 else None,
                                     'state': 'paused' if str(torrent.get('state', '')).startswith(('paused', 'stopped')) else 'active'}
-                            complete = web_files_complete(web, entry['infoHash'], root, observed)
+                            complete = bool(observed.verified and torrent.get('progress') == 1 and torrent.get('amount_left') == 0)
+                            if complete and root.is_dir() and torrent.get('save_path') and Path(torrent['save_path']).resolve() == root.resolve():
+                                complete = web_files_complete(web, entry['infoHash'], root, observed)
                         except Exception:
                             web_failed = True
                             check_incomplete = True
@@ -357,7 +371,12 @@ def snapshot(state):
                 return None
             value = {k: v for k, v in entry.items() if k not in {'reviewPath', 'qualityPolicy'}}
             if entry.get('scope') in {'season', 'movie'}:
-                value['regularEpisodes'] = package_regular_episodes(state, plan, entry)
+                value['regularEpisodes'] = entry.get('regularEpisodes') or package_regular_episodes(state, plan, entry)
+            mapped = (show.get('bangumi') or {}).get('episode_map', {}).get(str(entry.get('episode')))
+            event = saved.get('deliveryCloud') or {}
+            value['epId'] = mapped or (event.get('epId') if event.get('hash') == entry.get('infoHash') else None)
+            if entry.get('scope') == 'regular' and completion.get('confirmed') and type(completion.get('final_episode')) is int:
+                value['finalEpisode'] = completion['final_episode']
             value['canDownload'] = compatible(entry, plan)
             return value
         def download_status(entry):
@@ -382,7 +401,9 @@ def snapshot(state):
                 by_episode[entry['episode']] = entry
         resources = [{**public_entry(entry), 'download': download_status(entry)} for _, entry in sorted(by_episode.items())]
         output[plan['id']] = {k: saved[k] for k in ('startSync', 'startedCollectionType', 'startedAt', 'bangumiSubjectId') if k in saved}
-        output[plan['id']].update(latestFound=public_entry(latest), latestPackage=public_entry(package), foundPackage=package is not None,
+        relevant = [x for x in reversed(saved['finds']) if x.get('scope') in ('season', 'movie')] if package else [x for x in reversed(saved['finds']) if latest and x.get('episode') == latest.get('episode')]
+        candidates = [{**public_entry(x), 'download':download_status(x)} for x in relevant[:4]]
+        output[plan['id']].update(candidates=candidates, deliverySeen=saved.get('deliverySeen'), deliveryFinished=saved.get('deliveryFinished'), deliveryCloud=saved.get('deliveryCloud'), latestFound=public_entry(latest), latestPackage=public_entry(package), foundPackage=package is not None,
                                 download=download_status(package or latest), lastSearch=saved.get('lastSearch'),
                                 resources=resources if plan['mode'] == 'missing_episodes' else [],
                                 recordedEpisodes=sorted(by_episode),
@@ -399,11 +420,17 @@ def main(argv=None):
     parser.add_argument('--state', type=Path, default=state_path())
     parser.add_argument('--plan-id')
     parser.add_argument('--scheduled', action='store_true')
-    parser.add_argument('command', choices=['context', 'snapshot', 'targets', 'search', 'watch', 'package', 'download'])
+    parser.add_argument('command', choices=['context', 'snapshot', 'retry-cloud', 'targets', 'search', 'watch', 'package', 'download'])
     parser.add_argument('args', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.command == 'snapshot':
         print(json.dumps(snapshot(args.state)))
+        return 0
+    if args.command == 'retry-cloud':
+        from dsh_delivery_log import account
+        plan = next(p for p in read(args.state.with_suffix('.plans.json'), {}).get('plans', []) if p['id'] == args.plan_id and not p.get('deleted'))
+        account(args.state, plan)
+        print(json.dumps({'status':'retried'}))
         return 0
     if args.command == 'watch' and any(arg in {'watched', 'flush', 'finalize'} for arg in args.args[:2]):
         raise ValueError('panel_manual_sync_required')
@@ -422,6 +449,11 @@ def main(argv=None):
 
 
 def execute(args, plan):
+    if args.scheduled and plan.get('taskKind') == 'reservation':
+        prior = read(result_path(args.state,plan['id']), {})
+        if any(d.get('status') in ('download_submitted','completed') for d in prior.get('downloads',{}).values()):
+            print(json.dumps({'status':'reservation_delivered'}))
+            return 0
     if args.command == 'search':
         return execute_search(args, plan)
     if args.command == 'targets':
@@ -513,11 +545,12 @@ def execute_search(args, plan):
     if values.command == 'start':
         values.track_id, values.title = plan['trackId'], plan['title']
         values.intent = {'next_tracked': 'latest_regular', 'latest_regular': 'latest_regular',
-                         'missing_episodes': 'specific_episode', 'season_batch': 'season', 'movie': 'movie'}[plan['mode']]
-        expected = policy_from_args(SimpleNamespace(tier=plan['tier'], require_zh=plan['requireZh']))
+                         'missing_episodes': 'specific_episode', 'specific_episode':'specific_episode', 'season_batch': 'season', 'movie': 'movie'}[plan['mode']]
+        if plan['mode']=='specific_episode':
+            values.episode=plan['episode']
+        expected = review_policy(plan)
         # Defaults are supplied by the saved plan, never reconstructed by the model.
-        fixed = search_flow.parser().parse_args(['start', '--tier', plan['tier'],
-                         *(['--require-zh'] if plan['requireZh'] else [])])
+        fixed = search_flow.parser().parse_args(['start', '--tier', expected['tier'], *(['--require-zh'] if expected['require_zh'] else []), *(['--want-zh'] if expected['want_zh'] else []), *(['--allow-upward-compatibility'] if expected['allow_upward'] else [])])
         for field in ('tier', 'require_zh', 'want_zh', 'min_gib_per_episode', 'max_gib_per_episode',
                       'allow_upward_compatibility', 'min_total_gib', 'max_total_gib',
                       'require_audio', 'require_source', 'prefer_group'):
@@ -529,14 +562,24 @@ def execute_search(args, plan):
                               'next': 'Read identity_evidence and verify work kind/count; pipe the AI-reviewed scope to --scope-stdin. Do not use PowerShell < redirection or inspect unrelated state.'}, ensure_ascii=False))
             return 0
     else:
-        _, session = search_flow.load_session(args.state, values.run, binding)
-        expected = policy_from_args(SimpleNamespace(tier=plan['tier'], require_zh=plan['requireZh']))
-        if session['policy'] != expected or session['track_id'] not in {None, plan['trackId']}:
+        current_run, session = search_flow.load_session(args.state, values.run, binding, closing=values.command == 'close')
+        expected = review_policy(plan)
+        relaxed = review_policy(plan, True)
+        if session['policy'] not in (expected, relaxed) or session['track_id'] not in {None, plan['trackId']}:
             raise ValueError('panel_search_scope_mismatch')
+        # Reuse the inspected listings and details for the authorized second pass.
+        if (values.command == 'close' and values.status in {'release_unqualified','subtitle_unqualified'}
+                and session['policy'] == expected and relaxed != expected and session.get('details')
+                and not session.get('errors') and not session.get('pending_views')):
+            session['policy'] = relaxed
+            current_run = search_flow.save(current_run / 'session.json', session, args.state).parent
+            print(json.dumps({'status':'review_again','quality_policy':relaxed,'run':str(current_run),
+                  'next':'Recheck the already inspected candidates with this policy and finish the best eligible release. Do not repeat discovery.'}, ensure_ascii=False))
+            return 0
     if values.command == 'finish':
         if values.enqueue_qbittorrent and not plan.get('enqueue'):
             raise ValueError('panel_download_not_authorized')
-        values.enqueue_qbittorrent = bool(plan.get('enqueue'))
+        values.enqueue_qbittorrent = False  # Submit the durable, validated candidate below.
         values.legal_ok = bool(plan.get('enqueue'))
     # Identity/policy discovery must stay read-only, including optional sync.
     # Actual query stages use the host's approved access before their first write.
@@ -551,6 +594,19 @@ def execute_search(args, plan):
         if plan.get('bangumiSubjectId'):
             from search_identity import subject_evidence
             result['identity_evidence'] = subject_evidence(plan['bangumiSubjectId'])
+    if values.command in ('finish','close'):
+        from datetime import datetime, timezone
+        update_result(args.state, plan, {'lastSearch':{'status':result.get('status'), 'checkedAt':datetime.now(timezone.utc).isoformat()}})
+    if values.command=='finish' and plan.get('enqueue'):
+        from dsh_panel_download import submit
+        first = (result.get('choices') or [result])[0]
+        found = first.get('report') or first
+        info_hash = found.get('info_hash') or (found.get('selected') or {}).get('info_hash')
+        if not info_hash and (found.get('selected') or {}).get('magnet'):
+            from qbittorrent_submit import extract_btih
+            info_hash=extract_btih(found['selected']['magnet'])
+        if info_hash:
+            result['delivery'] = submit(args.state,plan['id'],info_hash)
     accepted = result.get('receipt') or {}
     if accepted.get('accepted') is True:
         file = result_path(args.state, plan['id'])

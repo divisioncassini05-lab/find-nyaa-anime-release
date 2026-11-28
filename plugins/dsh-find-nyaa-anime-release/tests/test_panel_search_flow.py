@@ -155,3 +155,57 @@ def test_inbox_records_recovered_hash_and_leaves_requested_download_pending(tmp_
     assert downloads[requested_hash]['status'] == 'download_pending'
     assert repo.find(track_id='steel')['progress']['handled_episode'] == 1
     client.submit.assert_not_called()
+
+
+def test_rechecked_release_passes_original_validator_and_qb_submission(tmp_path, monkeypatch, capsys):
+    from test_quality_delivery_gate import fake_download
+    import watch_v3.cli
+    state, _, client = prepared(tmp_path, monkeypatch)
+    plans = panel.read(state.with_suffix('.plans.json'), {})
+    plans['plans'][0].update(tier='watch', subtitle='prefer', allowDowngrade=True, enqueue=True)
+    state.with_suffix('.plans.json').write_text(json.dumps(plans))
+    from watch_v3.clients import ClientContext
+    qb = fake_download()
+    qb.preflight.return_value = ClientContext("simulated", True)
+    monkeypatch.setattr(watch_v3.cli, 'client', lambda args: qb)
+    _, listing = call(state, capsys, 'start','--query','Steel Ball Run','--pages','1')
+    run = listing['run']
+    call(state,capsys,'details','--run',run,'--ids','2165948')
+    monkeypatch.setattr(sys,'stdin',io.StringIO(json.dumps(decision(client))))
+    _, rejected = call(state,capsys,'finish','--run',run)
+    assert rejected['status']=='review_required' and not qb.submit.called
+    _, retry = call(state,capsys,'close','--run',run,'--status','release_unqualified','--reason','All target versions reviewed')
+    assert retry['quality_policy']['tier']=='browse' and not retry['quality_policy']['require_zh']
+    monkeypatch.setattr(sys,'stdin',io.StringIO(json.dumps(decision(client))))
+    _, found=call(state,capsys,'finish','--run',run)
+    assert found.get('delivery')=={'status':'download_submitted'}, found
+    qb.submit.assert_called_once()
+    saved=panel.read(panel.result_path(state,'wanted'),{})['finds'][0]
+    assert saved['downgraded'] and saved['subtitleFallback'] and saved['size']
+
+
+@pytest.mark.parametrize('first_sort', [1, 25, 51])
+def test_delivery_account_only_retries_cloud(tmp_path, first_sort):
+    from unittest.mock import Mock
+    import dsh_delivery_log as log
+    from watch_v3.bangumi_client import BangumiError
+    state,plan=setup(tmp_path)
+    state.with_suffix('.bangumi.json').write_text(json.dumps(dict(account_id=10,version=1,username='fixture')))
+    make=Mock()
+    entry={'infoHash':'a'*40,'scope':'regular','episode':2}
+    for mode in ('checkin','read'):
+        state.with_suffix('.workbench.json').write_text(json.dumps({'syncMode':mode}))
+        log.account(state,plan,entry,make_client=make)
+    make.assert_not_called()
+    state.with_suffix('.workbench.json').write_text(json.dumps({'syncMode':'delivery'}))
+    api=make.return_value
+    api.subject.side_effect=[BangumiError('bangumi_http_401'), {'type':2,'id':12345,'eps':2}]
+    api.collection.return_value={'type':3,'rate':10,'comment':'untouched'}
+    api.episodes.return_value=[dict(type=2 if n==1 else 0,episode=dict(type=0,id=100+n,sort=first_sort+n-1+(1 if first_sort==51 and n>1 else 0),subject_id=12345)) for n in [2,1]] + [dict(type=0,episode=dict(type=1,id=999,sort=1,subject_id=12345))]
+    log.account(state,plan,entry,make_client=make)
+    assert panel.read(panel.result_path(state,'wanted'),{})['deliveryCloud']['pending']
+    log.account(state,plan,make_client=make)
+    event=panel.read(panel.result_path(state,'wanted'),{})['deliveryCloud']
+    assert not event['pending'] and event['epId']==102
+    api.set_watched.assert_called_once_with(12345,[102])
+    api.set_collection.assert_not_called()

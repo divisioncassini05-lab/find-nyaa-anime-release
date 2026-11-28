@@ -114,6 +114,7 @@ def test_broadcast_latest_is_never_found_progress(state):
 
 @pytest.mark.parametrize('status', ['pending', 'synced', 'binding_required'])
 def test_multiple_commands_do_not_repeat_optional_bangumi_requests(state, status):
+    write(state.with_suffix('.bangumi.json'), {'version': 1, 'account_id': 7, 'username': 'fixture'})
     plan = panel.load_plan(state, 'plan-1')
     with patch.object(panel, 'connection_revision', return_value='fake-config'), patch.object(panel, 'start_watching', return_value={'startSync': status}) as start:
         for _ in range(6):
@@ -124,6 +125,7 @@ def test_multiple_commands_do_not_repeat_optional_bangumi_requests(state, status
 
 
 def test_changed_credentials_binding_and_expired_retry_are_not_stuck(state):
+    write(state.with_suffix('.bangumi.json'), {'version': 1, 'account_id': 7, 'username': 'fixture'})
     plan = panel.load_plan(state, 'plan-1')
     with patch.object(panel, 'connection_revision', return_value='config-a') as config, patch.object(panel, 'start_watching', return_value={'startSync':'pending'}) as start:
         panel.ensure_watching(state, plan)
@@ -145,6 +147,7 @@ def test_snapshot_without_new_download_evidence_does_not_rewrite_files(state):
 
 
 def test_package_binding_is_recorded_without_regular_episode_progress(state):
+    write(state.with_suffix('.bangumi.json'), {'version': 1, 'account_id': 7, 'username': 'fixture'})
     plans = panel.read(state.with_suffix('.plans.json'), {})
     plans['plans'][0].update(mode='season_batch', bangumiSubjectId=None)
     write(state.with_suffix('.plans.json'), plans)

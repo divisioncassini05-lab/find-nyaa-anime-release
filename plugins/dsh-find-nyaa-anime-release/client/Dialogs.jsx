@@ -35,17 +35,29 @@ function FormSection({ title, icon: Icon, children }) {
   return <fieldset className="anime-form-section"><legend><Icon size={14} aria-hidden="true"/>{title}</legend>{children}</fieldset>;
 }
 
-export function PlanForm({ record, busy, error, onSave, onClose, defaultEnqueue = false }) {
+export function PolicyFields({form, field}) {
+  return <><label>目标画质<select value={form.tier} onChange={e=>field('tier',e.target.value)}><option value="browse">轻量观看</option><option value="watch">普通观看</option><option value="premium">高画质</option></select></label>
+  <label>字幕<select value={form.subtitle} onChange={e=>field('subtitle',e.target.value)}><option value="required">必须中文字幕</option><option value="prefer">优先中文，复查后可无中字</option><option value="any">不限字幕</option></select></label>
+  {[['allowUpward','允许向上兼容'],['allowDowngrade','复查后可降一档']].map(([k,l])=><label className="anime-check" key={k}><input type="checkbox" checked={!!form[k]} onChange={e=>field(k,e.target.checked)}/>{l}</label>)}</>;
+}
+export function DefaultsForm({current, autoSubmit, onSave, onClose,busy}) {
+  const [form,set]=useState({subtitle:'prefer',tier:'browse',allowUpward:true,allowDowngrade:false,syncMode:'checkin',autoSubmit,...current});
+  const field=(k,v)=>set(o=>({...o,[k]:v}));
+  return <Modal title="下载与打卡" onClose={onClose} busy={busy}><form className="anime-modal-form" onSubmit={e=>{e.preventDefault();onSave(form);}}>
+  <PolicyFields form={form} field={field}/><label className="anime-check"><input type="checkbox" checked={!!form.autoSubmit} onChange={e=>field('autoSubmit',e.target.checked)}/>追更和预约自动提交 qBittorrent</label>
+  <label>Bangumi<select value={form.syncMode} onChange={e=>field('syncMode',e.target.value)}><option value="checkin">随我打卡同步</option><option value="delivery">交付 qB 时自动记账</option><option value="read">仅读取番单，不写回</option></select></label><button className="anime-primary" disabled={busy}>保存</button></form></Modal>;
+}
+export function PlanForm({ record, busy, error, onSave, onClose, defaultEnqueue = false, defaults = {} }) {
   const plan = record?.plan;
   const [form, setForm] = useState({ title: plan?.title || record?.title || '', season: (plan ? plan.season || '' : record?.season || '').replace(/^S0*/u, ''),
-    mode: scopeMode(plan?.mode), tier: plan?.tier || 'browse', requireZh: plan?.requireZh || false,
+    taskKind: plan?.taskKind || (wholeWork(plan?.mode)?(plan?.schedule?.kind==='once'?'reservation':'instant'):'ongoing'), episode:plan?.episode || 1, mode: scopeMode(plan?.mode), tier: plan?.tier || defaults.tier || 'browse', subtitle:plan?.subtitle || (plan ? (plan.requireZh?'required':'any') : defaults.subtitle || 'prefer'), allowUpward:plan?.allowUpward ?? defaults.allowUpward ?? true,allowDowngrade:plan?.allowDowngrade ?? defaults.allowDowngrade ?? false,
     enqueue: plan?.enqueue ?? defaultEnqueue, schedule: scheduleFor(plan) });
   const field = (key, value) => setForm((current) => ({ ...current, [key]: value }));
-  const catchup = wholeWork(form.mode);
+  const catchup = form.taskKind==='instant';
   const packageMode = plan?.mode === 'movie' || ['Movie', '剧场版'].includes(record?.type) ? 'movie' : 'season_batch';
   const submit = (event) => {
     event.preventDefault();
-    onSave({ ...(plan ? { id: plan.id, revision: plan.revision } : {}), ...form,
+    onSave({ ...(plan ? { id: plan.id, revision: plan.revision } : {}), ...form, requireZh:form.subtitle==='required', enqueue:!catchup && form.enqueue,
       season: form.season ? `S${String(Number(form.season)).padStart(2, '0')}` : null,
       trackId: record?.trackId || (record?.managed && !plan ? record.id : null),
       bangumiSubjectId: record?.bangumiSubjectId || null, intervalHours: form.schedule.kind === 'interval' ? form.schedule.hours : 0 });
@@ -57,20 +69,21 @@ export function PlanForm({ record, busy, error, onSave, onClose, defaultEnqueue 
     <label>作品名<input required maxLength={200} value={form.title} onChange={(e) => field('title', e.target.value)}/></label>
     <label>季数（可选）<input type="number" min="1" max="999" value={form.season} onChange={(e) => field('season', e.target.value)}/></label>
     </div>
-    <label>查找范围<select aria-label="查找范围" value={form.mode} onChange={(e) => { const mode = e.target.value; setForm((old) => ({ ...old, mode, schedule: wholeWork(mode) && old.schedule.kind !== 'once' ? { kind: 'manual' } : old.schedule })); }}>
-      <option value={packageMode}>{packageMode === 'movie' ? '整部剧场版（一次性）' : '整季合集（老番，一次性）'}</option>
-      <option value="latest_regular">最新一集（新番）</option>
-      <option value="missing_episodes">补齐未记录集数（截至最新已播）</option>
+    <label>任务<select value={form.taskKind} disabled={!!plan} onChange={e=>{const k=e.target.value;setForm(f=>({...f,taskKind:k,mode:k==='instant'?packageMode:'latest_regular',schedule:k==='reservation'?{kind:'once',date:'',time:'22:00',timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}:{kind:'manual'}}));}}><option value="ongoing">追更</option><option value="reservation">预约</option><option value="instant">老番 / 立刻找</option></select></label>
+    <label>查找范围<select value={form.mode} onChange={e=>field('mode',e.target.value)}>
+      {form.taskKind!=='instant' && <><option value="latest_regular">最新一集</option><option value="missing_episodes">补齐漏集</option></>}
+      {form.taskKind!=='ongoing' && <><option value="season_batch">整季合集</option><option value="movie">整部电影</option></>}
+      {catchup && <option value="specific_episode">指定单集</option>}
     </select></label>
+    {form.mode==='specific_episode' && <label>第几集<input type="number" min="1" required value={form.episode} onChange={e=>field('episode',Number(e.target.value))}/></label>}
     </FormSection>
     <FormSection title="资源要求" icon={SlidersHorizontal}>
-    <label>画质<select value={form.tier} onChange={(e) => field('tier', e.target.value)}><option value="browse">轻量观看</option><option value="watch">普通观看</option><option value="premium">高画质</option></select></label>
-    <label className="anime-check"><input type="checkbox" checked={form.requireZh} onChange={(e) => field('requireZh', e.target.checked)}/>必须有中文字幕</label>
-    <label className="anime-check"><input type="checkbox" checked={form.enqueue} onChange={(e) => field('enqueue', e.target.checked)}/>合格后自动提交 qBittorrent</label>
+    <PolicyFields form={form} field={field}/>
+    {!catchup && <label className="anime-check"><input type="checkbox" checked={form.enqueue} onChange={e=>field('enqueue',e.target.checked)}/>合格后自动提交 qBittorrent</label>}
     </FormSection>
-    <FormSection title="运行安排" icon={CalendarDays}>
-    <ScheduleFields value={form.schedule} catchup={catchup} immediate={catchup && !plan} onChange={(value) => field('schedule', value)}/>
-    </FormSection>
+    {!catchup && <FormSection title="运行安排" icon={CalendarDays}>
+    <ScheduleFields value={form.schedule} reservation={form.taskKind==='reservation'} catchup={catchup} immediate={catchup && !plan} onChange={(value) => field('schedule', value)}/>
+    </FormSection>}
     <div className="anime-modal-actions"><button type="button" onClick={onClose} disabled={busy}>取消</button><button className="anime-primary" disabled={busy}><Check size={16} aria-hidden="true"/>{busy ? '提交中…' : catchup && !plan ? '提交补番任务' : '保存计划'}</button></div>
   </form></Modal>;
 }
@@ -87,21 +100,6 @@ export function ScheduleForm({ record, busy, error, onSave, onClose }) {
     <ScheduleFields value={schedule} catchup={['season_batch', 'movie'].includes(p.mode)} onChange={setSchedule}/>
     {(p.paused || p.schedulePaused || p.scheduleStatus === 'paused') && <p>当前已暂停；保存时间不会恢复任务。</p>}
     <div className="anime-modal-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button className="anime-primary" disabled={busy}>保存定时</button></div>
-  </form></Modal>;
-}
-
-export function RequirementsForm({ record, busy, error, onSave, onClose }) {
-  const p = record.plan;
-  const [form, setForm] = useState({ mode: scopeMode(p.mode), tier: p.tier, requireZh: p.requireZh, enqueue: p.enqueue });
-  const field = (key, value) => setForm((old) => ({ ...old, [key]: value }));
-  return <Modal title="资源要求" busy={busy} onClose={onClose}><form className="anime-modal-form" onSubmit={(e) => { e.preventDefault(); onSave({ id: p.id, revision: p.revision, ...form }); }}>
-    <strong className="anime-dialog-work">{record.title} {p.season}</strong>
-    {error && <p role="alert" className="anime-form-error">{error}</p>}
-    {!wholeWork(p.mode) && <label>查找范围<select aria-label="查找范围" value={form.mode} onChange={(e) => field('mode', e.target.value)}><option value="latest_regular">最新一集（新番）</option><option value="missing_episodes">补齐未记录集数（截至最新已播）</option></select></label>}
-    <label>画质<select value={form.tier} onChange={(e) => field('tier', e.target.value)}><option value="browse">轻量观看</option><option value="watch">普通观看</option><option value="premium">高画质</option></select></label>
-    <label className="anime-check"><input type="checkbox" checked={form.requireZh} onChange={(e) => field('requireZh', e.target.checked)}/>必须有中文字幕</label>
-    <label className="anime-check"><input type="checkbox" checked={form.enqueue} onChange={(e) => field('enqueue', e.target.checked)}/>找到后自动提交 qBittorrent</label>
-    <div className="anime-modal-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button className="anime-primary" disabled={busy}>保存资源要求</button></div>
   </form></Modal>;
 }
 
@@ -141,7 +139,6 @@ export function QbForm({ config, busy, error, onSave, onTest, onClose }) {
     </FormSection>
     <FormSection title="下载设置" icon={Folder}>
     <label>默认下载目录<input value={form.download_directory} onChange={(e) => field('download_directory', e.target.value)}/></label>
-    <label className="anime-check"><input type="checkbox" checked={form.auto_submit} onChange={(e) => field('auto_submit', e.target.checked)}/>新计划默认勾选自动提交</label>
     </FormSection>
     <div className="anime-modal-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button className="anime-primary" disabled={busy}>保存配置</button></div>
   </form></Modal>;

@@ -172,14 +172,22 @@ def test_completed_waiting_and_old_delivery_do_not_reopen(tmp_path):
     assert len(repo.find(track_id='t')['deliveries'])==1
 
 
-def test_completion_conflict_blocks_preserving_progress(tmp_path):
-    repo=make_repo(tmp_path); delivered(repo)
-    repo.attach_completion('t',evidence(final=14))
-    show=repo.find(track_id='t'); assert show['lifecycle']['phase']=='blocked'
-    assert show['progress']['handled_episode']==13
-    client=mock_client(); validator=fake_validator()
-    result=Workflow(repo,client,validator).deliver(Request('Demo',manifest(tmp_path),QualityPolicy()))
-    assert result.status=='blocked'; client.submit.assert_not_called(); validator.validate.assert_not_called()
+def test_completion_conflict_postpones_closure_but_allows_delivery(tmp_path):
+    repo = make_repo(tmp_path)
+    delivered(repo)
+    repo.attach_completion('t', evidence(final=14))
+    show = repo.find(track_id='t')
+    assert show['lifecycle']['phase'] == 'finale_pending_evidence'
+    assert show['progress']['handled_episode'] == 13 and show['progress']['target_episode'] == 14
+    # An old saved conflict must be usable immediately, without a migration.
+    data = repo.read()
+    data['shows'][0]['lifecycle'].update(phase='blocked', blocked_reason='completion_evidence_conflict')
+    repo.path.write_text(json.dumps(data))
+    delivered(repo, episode=14, opid='next', info_hash='b'*40)
+    assert repo.find(track_id='t')['progress']['handled_episode'] == 14
+    assert repo.find(track_id='t')['lifecycle']['phase'] == 'finale_pending_evidence'
+    repo.attach_completion('t', evidence(final=13))
+    assert repo.find(track_id='t')['lifecycle']['phase'] == 'completed'
 
 
 def test_due_date_does_not_veto_undelivered_finale(tmp_path):

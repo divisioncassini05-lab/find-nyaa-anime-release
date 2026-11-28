@@ -24,8 +24,12 @@ wrapper's `targets --through N`. Search only returned gaps with `--episode N`;
 preserve partial finds. Package scopes retain the plan title/season/Bangumi ID
 from the returned context while independently verifying work kind and count.
 
-Finish honors the saved download switch. Do not call watched/flush/finalize,
-delete schedules or edit result files; the panel owns manual progress sync.
+For a requested season or film, pass the best two to four independently reviewed
+choices to finish, best first, when available. Do not pad the list. For an
+authorized fallback, finish the normal recheck before closing with its actual
+rejection reason. On review_again, reuse the inspected evidence with the returned
+policy; do not repeat discovery. Finish honors the saved download switch. Do not call watched/flush/finalize,
+delete schedules or edit result files; the panel owns check-in and optional verified-delivery accounting.
 Optional start-watching failure does not restart retrieval. On a permission
 boundary use the host's authorization flow or report the stage; no custom retry
 scripts, ACL edits or implementation-source investigation for normal operation.

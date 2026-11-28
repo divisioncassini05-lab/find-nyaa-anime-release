@@ -184,6 +184,13 @@ def _delivery_mirror(state_path, show):
 
 def _reconcile(show):
     p, b, life = show['progress'], show['broadcast'], show['lifecycle']
+    if b.get('completion_conflicts') and (life['phase'] != 'blocked' or life.get('blocked_reason') == 'completion_evidence_conflict'):
+        life.pop('blocked_reason', None)
+        life['phase'] = 'finale_pending_evidence'
+        p['target_episode'] = p['handled_episode'] + 1
+        if b.get('completion'):
+            b['completion']['confirmed'] = False
+        return
     if life['phase'] == 'blocked':
         p['target_episode'] = None
         return
@@ -255,7 +262,11 @@ class StateRepository:
             return {'version': 3, 'schema': 'watch-v3', 'revision': 0, 'shows': []}
         try:
             data = json.loads(self.path.read_text(encoding='utf-8-sig'))
-            return validate(data)
+            validate(data)
+            for show in data['shows']:
+                if show.get('lifecycle', {}).get('blocked_reason') == 'completion_evidence_conflict':
+                    _reconcile(show)
+            return data
         except (ValueError, KeyError, TypeError) as exc:
             raise StateFileError(f'invalid_watch_state: {exc}') from exc
 
@@ -420,9 +431,9 @@ class StateRepository:
             old = s['broadcast'].get('completion') or {}
             total = s['broadcast'].get('total_episodes')
             if (old.get('confirmed') and old.get('final_episode') != evidence['final_episode']) or (type(total) is int and total != evidence['final_episode']):
-                s['lifecycle'].update(phase='blocked', blocked_reason='completion_evidence_conflict')
                 s['broadcast'].setdefault('completion_conflicts', []).append(evidence)
             else:
+                s['broadcast'].pop('completion_conflicts', None)
                 s['broadcast'].update(completion=evidence, total_episodes=evidence['final_episode'])
         elif kind == 'reconcile_completion':
             pass

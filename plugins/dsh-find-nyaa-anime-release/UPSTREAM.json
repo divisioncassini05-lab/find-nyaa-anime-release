@@ -620,7 +620,7 @@
     },
     {
       "path": "scripts/qbittorrent_submit.py",
-      "sha256": "4998667496b3d916c637dbc3c5e71e50ac55753c1a90227ed00f76716cf9e23a"
+      "sha256": "e1f7118d0ab4eed01cb9cf725382e9520f31257055e34cd20a99ae93a1723cca"
     },
     {
       "path": "scripts/quality_review.py",
@@ -880,7 +880,7 @@
     },
     {
       "path": "scripts/watch_v3/store.py",
-      "sha256": "aa649fce9cd5bd49691a6410ede7f93a28e4151c938cb9d42cf5d6e31d0ffcec"
+      "sha256": "1ebb9167879b04693469738a3e679a4196592b7ed82ba8e59f1ecfc580a296e3"
     },
     {
       "path": "scripts/watch_v3/workflow.py",
@@ -1084,7 +1084,7 @@
     },
     {
       "path": "tests/test_watch_v3.py",
-      "sha256": "bc9bcf4191393c8e5b7f4a137ff1a39077ac8849be5b37cfe124d652104f5080"
+      "sha256": "9b96e44a275c79676a592e7eb1394dc5e18654731f0fb0f41bf1e8429b690473"
     },
     {
       "path": "tests/test_watch_v3_clients.py",
@@ -1118,6 +1118,7 @@
     "references/panel-management.md",
     "references/panel-search.md",
     "references/scheduled-new-anime.md",
+    "scripts/dsh_delivery_log.py",
     "scripts/dsh_doctor.py",
     "scripts/dsh_host.py",
     "scripts/dsh_panel_download.py",
