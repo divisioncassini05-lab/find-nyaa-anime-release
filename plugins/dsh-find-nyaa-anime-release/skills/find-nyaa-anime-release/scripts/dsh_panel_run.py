@@ -503,8 +503,9 @@ def execute_search(args, plan):
     values = search_flow.parser().parse_args(['--state', str(args.state), *args.args])
     # The panel's Run and timer both authorize a single check. Timing edits
     # belong to its native plan service, outside the shared search command.
-    if any(getattr(values, field, None) is not None
-           for field in ('schedule_context', 'schedule_snapshot', 'saved_intent')):
+    if (getattr(values, 'schedule_applied', False) or
+            any(getattr(values, field, None) is not None
+                for field in ('schedule_context', 'schedule_snapshot', 'saved_intent'))):
         raise ValueError('panel_schedule_managed_by_plan')
     values.state = args.state
     binding = {key: plan.get(key) for key in ('id', 'revision', 'trackId', 'title', 'season',
@@ -563,6 +564,9 @@ def execute_search(args, plan):
 
 def cli_error(error):
     """Actionable local failures without arbitrary exception text or credentials."""
+    from evidence_artifacts import WorkspaceUnavailable
+    if isinstance(error, WorkspaceUnavailable):
+        return {'status': 'panel_operation_failed', 'error': 'workspace_unavailable'}
     if isinstance(error, PermissionError):
         return {'status': 'panel_operation_failed', 'error': 'permission_denied',
                 'path': str(error.filename) if error.filename else None,

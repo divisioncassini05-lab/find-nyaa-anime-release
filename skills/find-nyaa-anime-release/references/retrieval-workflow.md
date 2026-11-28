@@ -94,27 +94,11 @@ delivery or progress updates.
 
 Movies and complete seasons use [package-review.md](package-review.md), not the
 single-video entrypoint, and do not create synthetic regular-series progress.
-Delivery refetches details and reviewed latest-listing scope. Changed evidence
-returns for review; it does not select a replacement or loosen conditions.
-
-The normal client path verifies user context, independent launch and exact-hash
-acceptance. For first setup, Windows prompts or client problems, use
-[client-readiness.md](client-readiness.md). `--client webapi --qb-url URL` selects
-an already configured Web API; credentials come from `QBITTORRENT_USERNAME` and
-`QBITTORRENT_PASSWORD`, not reports. Launcher exit or HTTP success alone is not
-receipt evidence.
+Delivery rechecks the selected release's details, identity, hash and requested conditions. Saved comparison evidence describes the alternatives available during discovery. [Client readiness](client-readiness.md) covers configured Web API and Windows desktop delivery.
 
 ## Recover and finish
 
-```powershell
-python scripts/watch.py recover --operation OPERATION_ID
-```
-
-Only `already_present`, `submitted` or `submitted_verified` with matching acceptance
-can advance progress. A failed/ambiguous submission or receipt-commit failure
-recovers its original operation/hash under the original policy. For package
-recovery use its journal command in package-review.md. Client acceptance is distinct
-from completed downloading. Recovery details are in failure-recovery.md.
+Authorized downloads automatically reconcile a pending operation by its receipt or exact client hash. Confirmed absence permits a new selection. A magnet-only request can proceed with the client offline. See [failure recovery](failure-recovery.md) and the [package workflow](package-review.md).
 
 When finale evidence or cleanup is relevant, use [completion.md](completion.md).
 It covers reconcile, exact-owner outbox actions and full local-record deletion after
@@ -124,7 +108,7 @@ does not mean deletion succeeded. Downloaded media and client tasks are unaffect
 Committed delivery/recovery cleans its owned evidence automatically. End other
 runs with `python scripts/watch.py cleanup --run RUN_DIR` after consuming the report;
 pending-operation references protect recovery inputs. Preserve unpersisted receipts.
-The collector's indexing and 48-hour sweep are documented in architecture-v3.md.
+Cleanup is limited to the owned run.
 
 Report the work/episode, decisive selection evidence and actual acceptance or
 unresolved stage briefly. Distinguish `local_record_deleted`, `cleanup_pending` and

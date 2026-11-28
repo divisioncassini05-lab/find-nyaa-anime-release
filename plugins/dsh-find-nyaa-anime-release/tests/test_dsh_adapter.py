@@ -162,7 +162,7 @@ def test_dsh_rrule_is_normalized_without_losing_raw_rule():
 def retry_case(now):
     from scheduled_watch import plan_retry
     snapshot = host.task_snapshot({'observed_at': now.isoformat(), 'task': task()}, now)
-    plan = plan_retry({'automation_id': snapshot['id'], 'scope_hash': snapshot['scope_hash'],
+    plan = plan_retry({'automation_id': snapshot['id'],
                        'regular_rrule': snapshot['rrule'], 'timezone': 'Asia/Shanghai',
                        'window_start': '2026-11-07T22:00:00+08:00', 'now': now.isoformat(),
                        'attempt': 0, 'outcome': 'not_updated'})
@@ -172,7 +172,7 @@ def retry_case(now):
 def test_retry_emits_full_rule_and_revision_guard():
     now = NOW + timedelta(hours=2)
     snapshot, plan = retry_case(now)
-    result = host.retry_edit(plan, snapshot, dict(plan), now)
+    result = host.retry_edit(plan, snapshot, now=now)
     args = result['arguments']
     assert args['id'] == snapshot['id']
     assert args['expectedUpdatedAt'] == task()['updatedAt']
@@ -185,7 +185,7 @@ def test_unverified_higher_episode_requires_dsh_schedule_readback():
 
     now = NOW + timedelta(hours=2, minutes=1, seconds=31)
     before = host.task_snapshot({'observed_at': now.isoformat(), 'task': task()}, now)
-    plan = plan_retry({'automation_id': before['id'], 'scope_hash': before['scope_hash'],
+    plan = plan_retry({'automation_id': before['id'],
                        'regular_rrule': before['rrule'], 'timezone': before['timezone'],
                        'window_start': '2026-11-07T22:00:00+08:00', 'now': now.isoformat(),
                        'attempt': 0, 'outcome': 'latest_unresolved'})
@@ -210,23 +210,28 @@ def test_unverified_higher_episode_requires_dsh_schedule_readback():
         verify_application(plan, other_zone, saved)
 
 
-@pytest.mark.parametrize('change', ['revision', 'scope', 'paused', 'stale', 'intent'])
-def test_retry_rejects_unsafe_updates(change):
+def test_retry_accepts_prompt_wording_change_and_prior_snapshot_revision():
     now = NOW + timedelta(hours=2)
     snapshot, plan = retry_case(now)
-    saved = dict(plan)
+    snapshot['prompt'] += ' Reworded description; same track.'
+    snapshot['observed_at'] = NOW.isoformat()
+    args = host.retry_edit(plan, snapshot, now=now)['arguments']
+    assert args['id'] == snapshot['id']
+    assert args['expectedUpdatedAt'] == task()['updatedAt']
+
+
+@pytest.mark.parametrize('change', ['revision', 'paused', 'id'])
+def test_retry_stays_with_original_active_dsh_task(change):
+    now = NOW + timedelta(hours=2)
+    snapshot, plan = retry_case(now)
     if change == 'revision':
         snapshot['raw_task'].pop('updatedAt')
-    elif change == 'scope':
-        snapshot['prompt'] += 'changed'
     elif change == 'paused':
         snapshot['status'] = 'PAUSED'
-    elif change == 'stale':
-        snapshot['observed_at'] = NOW.isoformat()
     else:
-        saved['attempt'] = 2
+        snapshot['id'] = 'other-task'
     with pytest.raises(ValueError):
-        host.retry_edit(plan, snapshot, saved, now)
+        host.retry_edit(plan, snapshot, now=now)
 
 
 def test_cli_from_foreign_directory_is_read_only(tmp_path, monkeypatch):

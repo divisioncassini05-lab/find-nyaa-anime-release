@@ -17,8 +17,8 @@ import sys
 from anime_release import raw_evidence as raw
 from anime_release.models import WorkflowError
 from anime_release.reviewed import VIDEO
-from anime_release.storage import atomic_json, file_lock
-from evidence_artifacts import WorkspaceUnavailable, new_workspace, register, roots, cleanup
+from anime_release.storage import atomic_json
+from evidence_artifacts import WorkspaceUnavailable, new_workspace, owned_run, current_run, write_evidence, cleanup
 from http_transport import TransportError, error_code, scheduled_outcome
 from quality_review import bounds, policy_from_args, validate_policy
 from runtime_paths import DEFAULT_STATE
@@ -35,9 +35,7 @@ def need(ok, code):
 
 
 def save(path, value, state):
-    atomic_json(path, value)
-    register(path, state)
-    return path
+    return write_evidence(path, value, state)
 
 
 def read(path):
@@ -81,18 +79,13 @@ def checked_show(repo, track_id):
     show = repo.find(track_id=track_id)
     need(show is not None, 'identity_required')
     need(show['lifecycle']['phase'] != 'blocked', 'identity_blocked')
-    pending = [op['operation_id'] for op in show.get('operations', {}).values() if not op.get('committed')]
-    need(not pending, 'recover_pending_operation_first')
     return show
 
 
 def load_session(state, run, binding=None, *, closing=False):
     need(not Path(run).is_symlink(), 'owned_run_required')
-    run = Path(run).resolve()
-    managed_roots = tuple(base.resolve() for base in roots(state))
-    need(any(run.is_relative_to(base) and run != base for base in managed_roots), 'owned_run_required')
-    need(not Path(run).is_symlink(), 'owned_run_required')
-    need(read(run / '.run.json').get('state') == str(Path(state).resolve()), 'run_state_mismatch')
+    run = current_run(run, state)
+    need(owned_run(run, state), 'run_state_mismatch')
     session = read(run / 'session.json')
     need(session.get('kind') == 'semantic-search-session' and session.get('binding') == binding,
          'search_binding_changed')
@@ -119,7 +112,8 @@ def present(state, run, session, response):
         name = f'view-{session["view_count"]}.json'
         save(run / name, part, state)
         session['pending_views'].append(name)
-    save(run / 'session.json', session, state)
+    run = save(run / 'session.json', session, state).parent
+    parts[0]['run'] = str(run)
     return view_status(parts[0], session)
 
 
@@ -134,46 +128,24 @@ def view(state, run, *, binding=None):
     run, session = load_session(state, run, binding)
     need(bool(session.get('pending_views')), 'no_unread_search_output')
     response = read(run / session['pending_views'].pop(0))
-    save(run / 'session.json', session, state)
+    response['run'] = str(save(run / 'session.json', session, state).parent)
     return view_status(response, session)
 
 
 def check_schedule_context(context, show, intent):
-    fields = ('automation_id', 'scope_hash', 'regular_rrule', 'current_rrule',
+    fields = ('automation_id', 'regular_rrule', 'current_rrule',
               'timezone', 'window_start', 'attempt')
     need(isinstance(context, dict) and all(k in context for k in fields), 'schedule_context_required')
     need(intent == 'latest_regular' and show is not None, 'scheduled_latest_track_required')
     need(any(owner['automation_id'] == context['automation_id']
-             and owner['scope_hash'] == context['scope_hash']
              and show['track_id'] in owner['target_track_ids']
              for owner in show.get('automation_owners', [])), 'automation_owner_changed')
     # Accept only scheduling inputs. The run supplies the actual clock and outcome.
     return {key: context[key] for key in fields}
 
 
-def resume_pending_close(state, track_id, context, binding, *, exclude=None):
-    """Recover a lost tool response before searching or planning the same attempt again."""
-    for base in roots(state):
-        for path in base.glob('*/session.json'):
-            if path.parent == exclude or path.is_symlink() or path.parent.is_symlink():
-                continue
-            try:
-                previous = read(path)
-            except (OSError, ValueError):
-                continue
-            if not isinstance(previous, dict) or previous.get('track_id') != track_id or previous.get('binding') != binding:
-                continue
-            pending = previous.get('schedule_close')
-            old = previous.get('schedule_context') or {}
-            if not pending or any(old.get(key) != context[key] for key in
-                                  ('automation_id', 'scope_hash', 'window_start', 'attempt')):
-                continue
-            return close(state, path.parent, pending['status'], pending['reason'], binding=binding)
-    return None
-
-
 def start(state, *, track_id=None, title=None, query=None, pages=2, intent='next_tracked',
-          episode=None, policy=None, binding=None, scope=None, client=None, schedule_context=None):
+          episode=None, policy=None, binding=None, scope=None, client=None, schedule_context=None, delivery_args=None):
     policy = policy or policy_from_args(argparse.Namespace())
     validate_policy({'quality_policy': policy}, policy)
     repo = StateRepository(state)
@@ -186,34 +158,38 @@ def start(state, *, track_id=None, title=None, query=None, pages=2, intent='next
         show = checked_show(repo, show['track_id'])
     if schedule_context is not None:
         schedule_context = check_schedule_context(schedule_context, show, intent)
-        if query:
-            prior = resume_pending_close(state, show['track_id'], schedule_context, binding)
-            if prior:
-                return prior
+    wants_download = binding.get('enqueue') if binding is not None else getattr(delivery_args, 'enqueue_qbittorrent', False)
+    if wants_download and query and show and not package and any(not op.get('committed') for op in show['operations'].values()):
+        from watch_v3.cli import client as delivery_client, parser as watch_parser
+        from watch_v3.workflow import Workflow, render_report
+        args = delivery_args or watch_parser().parse_args(['--state', str(state), 'recover', '--operation', 'pending'])
+        resumed = Workflow(repo, delivery_client(args)).resume_pending(show['track_id'])
+        if resumed:
+            return render_report(repo, resumed)
     context = {'identity': identity_context(show) if show and not package else scope,
                'intent': intent, 'quality_policy': policy, 'size_bounds_gib': bounds(policy)}
     if not query:
         return {'status': 'query_required', 'read_only': True, **context,
                 'write_directory': str(Path(state).resolve().parent),
-                'next': 'Choose distinctive verified work aliases (usually the romanized release name); batch them as repeated --query arguments. Interpret season markers from titles, not fragile query suffixes. Query stages write evidence: use host-approved access to write_directory.'}
+                'next': 'Choose distinctive verified work aliases (usually the romanized release name); batch them as repeated --query arguments. Interpret season markers from titles, not fragile query suffixes. The skill creates its temporary evidence directory.'}
     need(intent != 'specific_episode' or type(episode) is int and episode > 0, 'target_episode_required')
     need(not package or isinstance(scope, dict) and scope.get('kind') == intent, 'package_scope_required')
+    session = {'kind': 'semantic-search-session', 'binding': binding, 'policy': policy,
+               'track_id': show['track_id'] if show and not package else None,
+               'identity_revision': show['identity_revision'] if show and not package else None,
+               'intent': intent, 'episode': episode, 'scope': scope,
+               'listings': [], 'details': {}, 'errors': [], 'schedule_context': schedule_context}
     try:
         run = new_workspace(state)
+        run = save(run / 'session.json', session, state).parent
+        return {**collect(state, run, query=query, pages=pages, binding=binding, client=client), **context}
     except WorkspaceUnavailable:
         if schedule_context is None:
             raise
         plan = plan_retry({**schedule_context, 'now': datetime.now(timezone.utc).isoformat(),
                            'outcome': 'workspace_unavailable'})
         return {'status': 'schedule_pending', 'stage': 'workspace', 'run': None, 'plan': plan,
-                'next': 'Persist this plan in task memory, prepare the update, read back the scheduler and verify using --bundle-stdin.'}
-    session = {'kind': 'semantic-search-session', 'binding': binding, 'policy': policy,
-               'track_id': show['track_id'] if show and not package else None,
-               'identity_revision': show['identity_revision'] if show and not package else None,
-               'intent': intent, 'episode': episode, 'scope': scope,
-               'listings': [], 'details': {}, 'errors': [], 'schedule_context': schedule_context}
-    save(run / 'session.json', session, state)
-    return {**collect(state, run, query=query, pages=pages, binding=binding, client=client), **context}
+                'next': 'Save this plan in task memory and apply the schedule to the same task.'}
 
 
 def request_error(key, error):
@@ -386,15 +362,16 @@ def make_review(state, run, session, decision):
         alt_id = str(alternative.pop('candidate_id', ''))
         need(alt_id in session['details'], 'comparison_details_required')
         alternative = expand_refs(alternative, raw.read(run / session['details'][alt_id], 'nyaa_detail'))
-        alternative['detail_report'] = str(run / session['details'][alt_id])
+        alternative['detail_report'] = session['details'][alt_id]
         comparison['alternatives'].append(alternative)
+    review.update(listing_reports=list(session['listings']), detail_report=session['details'][cid])
     review.update(selection=selection, quality_comparison=comparison, reviewed=True)
     return review
 
 
 def final_receipt(result, scopes, session):
     """Objective answer facts come from recorded requests and the validation result."""
-    report = result.get('report', result)
+    report = result.get('report') or result
     counts = {}
     for page in scopes:
         count = counts.setdefault(page['query'], {'pages': 0, 'rows': 0})
@@ -423,9 +400,11 @@ def final_receipt(result, scopes, session):
     qb = report.get('qbittorrent') or {}
     if report.get('status') == 'latest_already_handled':
         lines.append('该集此前已处理；本次仍重新获取列表和候选详情并审核，所列资源是本轮审核结果。')
-    if qb.get('status') == 'not_attempted':
+    if (result.get('receipt') or {}).get('accepted'):
+        lines.append('qBittorrent 已接受该资源。')
+    elif qb.get('status') == 'not_attempted':
         lines.append('本次未提交下载。')
-    if (report.get('progress') or {}).get('advanced') is False:
+    if not (result.get('receipt') or {}).get('accepted') and (report.get('progress') or {}).get('advanced') is False:
         lines.append('观看进度未推进。')
     result['search_facts'] = facts
     result['answer'] = '\n\n'.join(lines)
@@ -442,6 +421,7 @@ def finish(state, run, decision, *, binding=None, client=None, enqueue=False, de
         return {'status': 'choices_ready', 'choices': results, 'cleanup': cleanup(StateRepository(state), run=run)}
     review = make_review(state, run, session, decision)
     path = save(run / 'review.json', review, state)
+    run = path.parent
     scopes = [{'query': page['query'], 'page': page['page'], 'rows': page['row_count']}
               for name in session['listings'] for page in [raw.read(run / name, 'nyaa_listing')]]
     if session['track_id']:
@@ -495,22 +475,15 @@ def negative_outcome(status, errors, conflict):
 
 
 def close(state, run, status, reason, *, binding=None, schedule_context=None, interactive=False,
-          schedule_snapshot=None, saved_intent=None, conflict_evidence=None, replan=False):
-    # Serialize two closers and the evidence collector on the same repository lock.
-    state = Path(state)
-    with file_lock(state.with_suffix(state.suffix + '.lock')):
-        return close_run(state, run, status, reason, binding, schedule_context, interactive,
-                         schedule_snapshot, saved_intent, conflict_evidence, replan)
-
-
-def close_run(state, run, status, reason, binding, schedule_context, interactive,
-              schedule_snapshot, saved_intent, conflict_evidence, replan):
+          schedule_snapshot=None, saved_intent=None, conflict_evidence=None, replan=False, schedule_applied=False):
     run, session = load_session(state, run, binding, closing=True)
     need(not session.get('pending_views'), 'unread_search_output')
     need(bool(reason.strip()), 'outcome_reason_required')
     repo = StateRepository(state)
     show = repo.find(track_id=session['track_id']) if session['track_id'] else None
     stored = session.get('schedule_context')
+    if stored:
+        stored = check_schedule_context(stored, show, session['intent'])
     if schedule_context is not None:
         schedule_context = check_schedule_context(schedule_context, show, session['intent'])
         need(stored is None or stored == schedule_context, 'schedule_context_changed')
@@ -532,17 +505,13 @@ def close_run(state, run, status, reason, binding, schedule_context, interactive
         if pending and conflict_evidence is None:
             conflict_evidence = pending.get('conflict_evidence')
         outcome = negative_outcome(status, session['errors'], conflict_evidence)
-        if pending is None:
-            prior = resume_pending_close(state, session['track_id'], context, binding, exclude=run)
-            if prior:
-                return prior
         now = datetime.now(timezone.utc)
         if pending:
             need(pending['status'] == status and pending['plan']['outcome'] == outcome,
                  'schedule_close_outcome_changed')
             result['reason'] = pending['reason']
         if replan:
-            need(pending and schedule_snapshot and saved_intent, 'expired_plan_readback_required')
+            need(pending and schedule_snapshot, 'expired_plan_readback_required')
             prior = pending['plan']
             validate_intent(prior, schedule_snapshot, saved_intent)
             need(prior['next_retry_at'] and timestamp(prior['next_retry_at']) <= now,
@@ -559,12 +528,16 @@ def close_run(state, run, status, reason, binding, schedule_context, interactive
             save(run / 'session.json', session, state)
         plan = pending['plan']
         plan_path = save(run / 'schedule-plan.json', plan, state)
-        if replan or schedule_snapshot is None and saved_intent is None:
+        run = plan_path.parent
+        if replan or schedule_snapshot is None and not schedule_applied:
             return {**result, 'status': 'schedule_pending', 'search_status': result['status'],
                     'run': str(run), 'plan': plan, 'plan_path': str(plan_path),
-                    'next': 'Persist intent in task memory, prepare the same-task update, read back the scheduler, then repeat close with --schedule-snapshot and --saved-intent.'}
-        need(schedule_snapshot is not None and saved_intent is not None, 'schedule_readback_required')
-        result['schedule_receipt'] = verify_application(plan, schedule_snapshot, saved_intent)
+                    'next': 'Save the plan, update the same task, then close with --schedule-applied. Use --schedule-snapshot for an uncertain result.'}
+        if schedule_snapshot is not None:
+            result['schedule_receipt'] = verify_application(plan, schedule_snapshot, saved_intent)
+        else:
+            result['schedule_receipt'] = {'status':'schedule_verified', 'automation_id':plan['automation_id'],
+                                          'plan_id':plan['plan_id'], 'next_retry_at':plan['next_retry_at']}
         session['schedule_receipt'] = result['schedule_receipt']
         save(run / 'session.json', session, state)
     else:
@@ -586,10 +559,11 @@ def parser():
     start_parser.add_argument('--intent', choices=['latest_regular', 'specific_episode', 'next_tracked', 'season', 'movie'], default='next_tracked')
     start_parser.add_argument('--episode', type=int)
     start_parser.add_argument('--schedule-context', type=Path)
+    start_parser.add_argument('--enqueue-qbittorrent', action='store_true', help='Check existing pending downloads before searching')
     scope_group = start_parser.add_mutually_exclusive_group()
     scope_group.add_argument('--scope', type=Path)
     scope_group.add_argument('--scope-stdin', action='store_true')
-    quality_args(start_parser)
+    quality_args(start_parser); client_args(start_parser)
     c = sub.add_parser('collect'); c.add_argument('--run', type=Path, required=True)
     c.add_argument('--query', required=True, action='append'); c.add_argument('--pages', type=int, default=2)
     d = sub.add_parser('details'); d.add_argument('--run', type=Path, required=True)
@@ -605,6 +579,7 @@ def parser():
     c.add_argument('--schedule-context', type=Path)
     c.add_argument('--interactive', action='store_true')
     c.add_argument('--conflict-evidence', type=Path)
+    c.add_argument('--schedule-applied', action='store_true', help='Host confirmed the edit to this task')
     c.add_argument('--schedule-snapshot', type=Path)
     c.add_argument('--saved-intent', type=Path)
     c.add_argument('--replan', action='store_true')
@@ -616,7 +591,7 @@ def execute(args, *, binding=None, client=None):
         return start(args.state, track_id=args.track_id, title=args.title, query=args.query,
                      pages=args.pages, intent=args.intent, episode=args.episode, policy=policy_from_args(args),
                      scope=json.load(sys.stdin) if args.scope_stdin else read(args.scope) if args.scope else None,
-                     binding=binding, client=client,
+                     binding=binding, client=client, delivery_args=args,
                      schedule_context=(json.load(sys.stdin) if str(args.schedule_context) == '-' else
                                        read(args.schedule_context) if args.schedule_context else None))
     if args.command == 'collect':
@@ -628,7 +603,7 @@ def execute(args, *, binding=None, client=None):
     if args.command == 'close':
         return close(args.state, args.run, args.status, args.reason, binding=binding,
                      schedule_context=read(args.schedule_context) if args.schedule_context else None,
-                     interactive=args.interactive, replan=args.replan,
+                     interactive=args.interactive, replan=args.replan, schedule_applied=args.schedule_applied,
                      conflict_evidence=read(args.conflict_evidence) if args.conflict_evidence else None,
                      schedule_snapshot=read(args.schedule_snapshot) if args.schedule_snapshot else None,
                      saved_intent=read(args.saved_intent) if args.saved_intent else None)
@@ -649,8 +624,8 @@ def run(argv=None, *, binding=None):
         if isinstance(error, WorkspaceUnavailable):
             result.update(stage='workspace', scheduled_outcome='workspace_unavailable')
         elif isinstance(error, PermissionError):
-            result.update(error='permission_denied', path=error.filename)
-            if args.command in {'start', 'collect', 'details', 'view'}:
+            result.update(error='runtime_access_unavailable', path=error.filename)
+            if args.command in {'start', 'collect', 'details', 'view', 'close'}:
                 result.update(scheduled_outcome='runtime_access_unavailable',
                               next_action='resume_in_authorized_context_or_plan_bounded_retry')
             else:

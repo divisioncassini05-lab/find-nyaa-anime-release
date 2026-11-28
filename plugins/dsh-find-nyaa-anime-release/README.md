@@ -19,7 +19,7 @@
 这是独立的 DSH 适配包，不需要先安装 Codex，也不会读取你的 Codex 追番记录。
 模型负责理解与审阅，Python 脚本负责取证、校验和交付；体积大不等于画质一定更好。
 
-0.2.14 修复 Windows 托管证据目录无法创建子目录时整轮追番直接失败的问题。新运行会使用同一缓存内的备用目录。两个目录都不可写、检索服务暂时限流，或提交前审批超时，独立周更任务会按四小时间隔补查，每个窗口最多三次。
+0.2.15 在缓存拒写时自动转到系统临时目录。交付只在线复核所选资源，下载时按原 hash 接续挂起操作，只取磁力可直接检索。独立周更任务每隔四小时补查一次，每个窗口最多三次。
 
 ## 能做什么
 
@@ -69,14 +69,14 @@ dsh-find-nyaa-anime-release
 ### 本地插件包（备用）
 
 已发布的插件包见 [GitHub Releases](https://github.com/divisioncassini05-lab/find-nyaa-anime-release/releases)。
-本次 0.2.14 的本地构建文件为 `dsh-find-nyaa-anime-release-0.2.14.tgz`。拿到文件后，交给 DSH 并说：
+本次 0.2.15 的本地构建文件为 `dsh-find-nyaa-anime-release-0.2.15.tgz`。拿到文件后，交给 DSH 并说：
 
 > 请通过当前 profile 的插件管理器安装这个本地插件包，完成后确认技能可加载。
 
 也可以在 DSH CLI 中使用实际 profile 和本地绝对路径：
 
 ```sh
-dsh plugin --profile web add "/absolute/path/dsh-find-nyaa-anime-release-0.2.14.tgz"
+dsh plugin --profile web add "/absolute/path/dsh-find-nyaa-anime-release-0.2.15.tgz"
 ```
 
 桌面端优先在应用内用插件管理器安装到当前 profile，不要照抄 `web` 去改另一个 profile。

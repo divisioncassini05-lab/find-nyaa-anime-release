@@ -140,12 +140,13 @@ def test_changed_detail_requires_rereview(tmp_path):
     assert raw.read(tmp_path / 'detail.fresh.json')['description'].endswith(' new material')
 
 
-def test_changed_discovery_saves_fresh_evidence(tmp_path):
+def test_new_upload_does_not_trigger_a_second_listing_request(tmp_path):
     client, args, _ = prepared(tmp_path)
     client.html = client.html.replace('2166157', '2169999')
-    with pytest.raises(WorkflowError, match='discovery_changed'):
-        reviewed.audit(args, client=client)
-    assert (tmp_path / 'listing.fresh.json').exists()
+    client.calls.clear()
+    _, report = reviewed.audit(args, client=client)
+    assert report['selected']['nyaa_id'] == '2165948'
+    assert [call[:2] for call in client.calls] == [('detail', '2165948')]
 
 
 def test_seed_count_change_does_not_invalidate_review(tmp_path):

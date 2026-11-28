@@ -129,6 +129,9 @@ class DesktopLauncherClient:
             # A matching persisted magnet task is accepted before peer metadata
             # arrives. Match the submitter so recovery does not re-add that task.
             valid = evidence.get('fastresume_valid') is True
+            if not valid and (not self.backup_dir.is_dir() or any(key.endswith('_error') for key in evidence)
+                              or evidence.get('torrent_exists')):
+                raise ClientFailure('submission_unverified', retryable=True)
             return AcceptanceEvidence(info_hash, valid, evidence)
         except OSError as exc:
             raise ClientFailure('permission_denied') from exc
@@ -198,7 +201,9 @@ class QbittorrentWebApiClient:
             rows = json.loads(self._request('/api/v2/torrents/info?' + urlencode({'hashes':info_hash})))
             if not isinstance(rows, list):
                 raise ValueError('expected torrent array')
-            exact = [r for r in rows if isinstance(r, dict) and r.get('hash','').lower() == info_hash]
+            exact = [r for r in rows if isinstance(r, dict) and str(r.get('hash', '')).lower() == info_hash]
+            if rows and not exact:
+                raise ValueError('unexpected response to hash lookup')
             return AcceptanceEvidence(info_hash, bool(exact), {'torrent':exact[0] if exact else None})
         except (ValueError, TypeError) as exc:
             raise ClientFailure('invalid_client_response') from exc

@@ -69,46 +69,18 @@ memory directory. Use OWNER_CONFIG.toml with `watch.py bind-automation` after
 reviewing every real target and possible retry child. ID mention alone is not
 ownership. Unrelated tasks are retained in inventory so they can block unsafe cleanup.
 
-Refresh the full list immediately before completion/finalization and **after** any
-schedule creation/edit/deletion; snapshots expire after 120 seconds. A missing,
-partial, failed or expired inventory blocks local record removal. It never means
-all schedules are gone. On delete, save the genuine tool receipt, refresh inventory,
+Refresh the full list before completion/finalization. Incomplete or expired inventory leaves local records available for later cleanup. On delete, save the genuine tool receipt, refresh inventory,
 then acknowledge the same outbox ID. Returned `required_tool=schedule_edit` is a
 request for the Agent to act, not a claim that Python performed deletion.
 
-## Retry rules
+## Standalone weekly retries
 
-The existing planner handles only one weekly time in Asia/Shanghai, with at most
-three four-hour retries. Other DSH timing kinds or zones keep the saved schedule
-without this automatic retry optimization; report that limit, never reinterpret
-their times. Task snapshots mark `retry_supported` explicitly. For such an
-unsupported task, report the specific timing limit and use `close --interactive`
-to finish retrieval under the original timing. Memory lives under the returned
-`memory_directory/memory.md`, not Codex automation storage.
+A standalone weekly task in Asia/Shanghai uses [scheduled-retry.md](scheduled-retry.md). Other DSH schedules keep their native timing. The panel's Run button and panel timers use the panel plan service.
 
-For a standalone weekly task with `retry_supported=true`, use the fresh
-`task-snapshot` output for the automation ID, prompt hash, current rule and
-timezone. Take the regular rule, window and attempt from verified task memory
-and the due-time check. Pass these using `start --schedule-context -`
-as described in [scheduled-run.md](scheduled-run.md). A higher episode number
-whose release is still unconfirmed needs another evidence check.
-
-The scheduled close returns the plan for this run. Save it in the task's
-memory directory and read it back as the durable intent before editing.
-After the shared `prepare` step, use the same plan and a fresh snapshot:
+For a weekly task, use its actual ID, bound track and current rule from `schedule_view`. Save the regular rule, original window, attempt and returned run path under the task's `memory_directory/memory.md`. Negative close yields a plan. Save it to that task's memory, then convert the schedule change for DSH:
 
 ```sh
-python scripts/dsh_host.py retry-edit --plan "RUN_DIR/schedule-plan.json" --snapshot "RUN_DIR/SNAPSHOT.json" --saved-intent "RUN_DIR/SAVED_INTENT.json"
+python scripts/dsh_host.py retry-edit --plan "RUN_DIR/schedule-plan.json" --snapshot "RUN_DIR/SNAPSHOT.json"
 ```
 
-This rechecks the intent, prompt hash, current rule, revision and snapshot freshness,
-then supplies the full DTSTART + RRULE and guarded arguments for native schedule_edit.
-Only call it when `update_required`. Read the actual DSH task back with
-`schedule_view`, recreate the snapshot and refresh inventory. Its UTC
-`scheduledAt` must match the planned retry instant, including the date. Complete the
-pending search by repeating the original close with `--schedule-snapshot
-RUN_DIR/SNAPSHOT.json --saved-intent RUN_DIR/SAVED_INTENT.json`. If DSH changed
-the rule, paused the task or rejects the update, retain the pending run and
-report the reason. Do not create a retry child. A scheduled message/lastDelivery
-is trigger evidence, not current time, release publication, successful execution
-or qBittorrent acceptance.
+On `update_required`, call `schedule_edit` with the returned arguments for the same ID, including its DTSTART and RRULE. An already matching rule and retry date need no edit. If the tool times out or returns an unclear result, use `schedule_view` to compare the current rule and scheduled instant to the plan. Respect a later manual edit or pause. Once the host confirms the schedule, repeat the original close with `--schedule-applied` and record the result. When no run could be created, record the outcome directly in task memory.

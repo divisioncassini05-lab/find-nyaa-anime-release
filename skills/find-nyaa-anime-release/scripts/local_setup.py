@@ -91,13 +91,14 @@ def desktop_defaults(args, state):
 def client_defaults(args, state):
     """Resolve private Web API settings without copying credentials into argv."""
     settings = load_settings(state)
-    if args.client is None:
-        args.client = settings.get('client') or ('webapi' if settings.get('web_url') else 'desktop')
+    if getattr(args, 'client', None) is None:
+        args.client = 'webapi' if getattr(args, 'qb_url', None) else (
+            settings.get('client') or ('webapi' if settings.get('web_url') else 'desktop'))
     if args.client not in {'desktop', 'webapi'}:
         raise ValueError('invalid_client_settings')
     desktop_defaults(args, state)
     return {
-        'url': args.qb_url or settings.get('web_url') or 'http://127.0.0.1:8080',
-        'username': os.environ.get(args.qb_username_env, settings.get('web_username')),
-        'password': os.environ.get(args.qb_password_env, settings.get('web_password')),
+        'url': getattr(args, 'qb_url', None) or settings.get('web_url') or 'http://127.0.0.1:8080',
+        'username': os.environ.get(getattr(args, 'qb_username_env', 'QBITTORRENT_USERNAME'), settings.get('web_username')),
+        'password': os.environ.get(getattr(args, 'qb_password_env', 'QBITTORRENT_PASSWORD'), settings.get('web_password')),
     }

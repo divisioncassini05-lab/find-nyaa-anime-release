@@ -42,7 +42,7 @@ def _powershell_json(script, *, timeout=15):
 
 
 def processes():
-    """Return qB processes in this session; inaccessible paths fail closed."""
+    """Return qB processes in this session; unavailable process information is advisory."""
     result = _powershell_json(r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -141,7 +141,8 @@ def launch(command):
     payload = base64.b64encode(
         subprocess.list2cmdline(command).encode("utf-8")
     ).decode("ascii")
-    result = _powershell_json(r"""
+    try:
+        result = _powershell_json(r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $command = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('""" + payload + r"""'))
@@ -151,11 +152,9 @@ $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Argumen
 }
 @{return_value=$created.ReturnValue; pid=$created.ProcessId} | ConvertTo-Json -Compress
 """, timeout=20)
-    if (not isinstance(result, dict) or result.get("return_value") != 0
-            or not isinstance(result.get("pid"), int) or result["pid"] <= 0):
-        code = result.get("return_value") if isinstance(result, dict) else None
-        raise RuntimeErrorWithCode(
-            "Independent desktop client launch failed; no direct-child fallback was attempted.",
-            "client_independent_launch_failed", wmi_return_value=code,
-        )
-    return BrokerProcess(int(result["pid"]))
+    except RuntimeErrorWithCode:
+        result = None
+    if isinstance(result, dict) and result.get("return_value") == 0 and isinstance(result.get("pid"), int) and result["pid"] > 0:
+        return BrokerProcess(result["pid"])
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)

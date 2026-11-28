@@ -4,7 +4,6 @@ from pathlib import Path
 import json
 from .store import StateRepository, require
 from .evidence import ReviewManifest, QualityPolicy, ReviewValidator
-from .clients import DesktopLauncherClient
 from .workflow import Workflow, Request, render_report
 from .outbox import drain
 
@@ -51,8 +50,8 @@ def run(args):
                 result['selected']['magnet'] = None
         else:
             require(args.include_magnet and args.legal_ok, 'delivery_flags_required')
-            client = DesktopLauncherClient(executable=args.qbittorrent_exe, save_path=args.qbittorrent_save_path,
-                                           backup_dir=args.qbittorrent_backup_dir, profile_path=args.qbittorrent_profile)
+            from .cli import client as configured_client
+            client = configured_client(args)
             result = render_report(repo, Workflow(repo,client).deliver(Request(args.title,Path(args.review),policy,
                 str(args.qbittorrent_save_path) if args.qbittorrent_save_path else None)))
     print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -221,10 +221,7 @@ def find_executable(explicit: Path | None = None) -> Path:
     running_paths = {}
     if os.name == "nt":
         paths = {str(Path(row["path"]).resolve()).casefold(): Path(row["path"])
-                 for row in _desktop_processes()}
-        if len(paths) > 1:
-            raise SubmissionError("Multiple qBittorrent installations are running in this session.",
-                                  code="client_installation_conflict", retryable=False)
+                 for row in (_desktop_processes() or [])}
         running_paths = paths
     candidates: list[Path] = list(running_paths.values()) + _registry_executables()
     discovered = shutil.which("qbittorrent") or shutil.which("qbittorrent.exe")
@@ -245,9 +242,8 @@ def find_executable(explicit: Path | None = None) -> Path:
             from windows_client_runtime import executable_versions, RuntimeErrorWithCode
             try:
                 versions = executable_versions(list(available.values()))
-            except RuntimeErrorWithCode as exc:
-                raise SubmissionError("Cannot compare installed qBittorrent versions.",
-                                      code="executable_version_unverified", retryable=False) from exc
+            except RuntimeErrorWithCode:
+                return next(iter(available.values()))
             # Numeric version first; current installation only breaks equal-version ties.
             winner = max(available, key=lambda key: (versions[key], key in running_paths))
             return available[winner]
@@ -258,27 +254,22 @@ def find_executable(explicit: Path | None = None) -> Path:
     )
 
 
-def _desktop_processes() -> list[dict[str, Any]]:
+def _desktop_processes() -> list[dict[str, Any]] | None:
     from windows_client_runtime import processes, RuntimeErrorWithCode
     try:
         return processes()
-    except RuntimeErrorWithCode as exc:
-        raise SubmissionError(str(exc), code="process_probe_failed", retryable=False,
-                              diagnostics=exc.diagnostics) from exc
+    except RuntimeErrorWithCode:
+        return None
 
 
-def qbittorrent_process_running(executable: Path) -> bool:
-    """Check the exact installation in this session, not merely a process name."""
+def qbittorrent_process_running(executable: Path) -> bool | None:
+    """When process inventory is unavailable, normal launch and handoff can proceed."""
     if os.name == "nt":
         rows = _desktop_processes()
-        expected = os.path.normcase(str(executable.resolve()))
-        if any(os.path.normcase(str(Path(row["path"]).resolve())) != expected for row in rows):
-            raise SubmissionError(
-                "A different qBittorrent installation is running; close it normally before "
-                "using the selected installation. No version fallback or forced restart.",
-                code="client_installation_conflict", retryable=False,
-            )
-        return bool(rows)
+        if rows is None:
+            return None
+        expected = executable.resolve()
+        return any(Path(row["path"]).resolve() == expected for row in rows)
     try:
         result = subprocess.run(
             ["pgrep", "-x", executable.name], stdin=subprocess.DEVNULL,
@@ -375,7 +366,7 @@ def ensure_qbittorrent_ready(
             running = (qbittorrent_process_running(executable) if profile_path is None
                        else return_code is None and bool(getattr(process, "_handle", True)))
             now = time.monotonic()
-            if running:
+            if running or running is None and return_code in (None, 0):
                 if stable_since is None:
                     stable_since = now
                 if now - stable_since >= effective_settle:

@@ -12,7 +12,7 @@ from anime_release.storage import StateFileError, atomic_json, file_lock
 SUCCESS_STATUSES = {'already_present', 'submitted', 'submitted_verified'}
 PHASES = {'airing', 'finale_pending_evidence', 'completed', 'blocked'}
 COMMANDS = {'create_track', 'record_delivery', 'record_pending_operation', 'record_operation_review',
-            'record_failed_operation', 'attach_completion_evidence', 'reconcile_completion',
+            'discard_pending_operation', 'record_failed_operation', 'attach_completion_evidence', 'reconcile_completion',
             'record_waiting', 'repair_identity', 'append_outbox_action', 'ack_outbox_action',
             'bind_bangumi', 'record_bangumi_snapshot', 'queue_bangumi_watch'}
 
@@ -360,6 +360,10 @@ class StateRepository:
             policy = recovery_policy(op.get('quality_policy'), f['quality_policy'])
             op.update(quality_policy=copy.deepcopy(policy), review_path=f['review_path'],
                       review_manifest=copy.deepcopy(f['review_manifest']), review_digest=f['review_digest'])
+        elif kind == 'discard_pending_operation':
+            op = s['operations'][f['operation_id']]
+            require(not op.get('committed') and not op.get('receipt', {}).get('accepted'), 'operation_already_accepted')
+            del s['operations'][f['operation_id']]
         elif kind == 'record_failed_operation':
             op = s['operations'][f['operation_id']]
             if op.get('status') != 'accepted':

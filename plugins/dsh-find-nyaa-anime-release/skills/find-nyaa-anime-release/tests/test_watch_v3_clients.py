@@ -39,10 +39,39 @@ def test_webapi_add_and_inspect(found):
     assert sum('/torrents/add' in call.full_url for call in opener.calls)==1
 
 
+def test_configured_webapi_delivery_never_probes_windows(monkeypatch, tmp_path):
+    import client_context
+    import local_setup
+    import windows_client_runtime
+    import qbittorrent_submit
+    from watch_v3 import cli
+    from watch_v3 import clients
+
+    monkeypatch.delenv("QBITTORRENT_USERNAME", raising=False)
+    monkeypatch.delenv("QBITTORRENT_PASSWORD", raising=False)
+    state = tmp_path / "state.json"
+    local_setup.atomic_json(local_setup.settings_path(state), {
+        "version": 1, "web_url": "http://127.0.0.1:9981"})
+    args = cli.parser().parse_args(["--state", str(state), "deliver", "--review", "review.json",
+                                   "--legal-ok", "--enqueue-qbittorrent", "--include-magnet"])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Web API mode probed the Windows desktop")
+
+    monkeypatch.setattr(client_context, "windows_identity", unexpected)
+    monkeypatch.setattr(windows_client_runtime, "_powershell_json", unexpected)
+    monkeypatch.setattr(qbittorrent_submit, "find_executable", unexpected)
+    opener = Opener([b"v5.0", b"[]", b"Ok.", json.dumps([{"hash": HASH}]).encode()])
+    monkeypatch.setattr(clients, "build_opener", lambda *handlers: opener)
+    receipt = cli.client(args).submit(request())
+    assert receipt.status == "submitted_verified" and receipt.info_hash == HASH
+    assert all(call.full_url.startswith("http://127.0.0.1:9981/") for call in opener.calls)
+
+
 def test_webapi_substring_hash_cannot_prove_acceptance():
     opener=Opener([json.dumps([{'hash':'b'*40,'name':HASH}]).encode()])
-    ev=QbittorrentWebApiClient(opener=opener).inspect(HASH)
-    assert not ev.verified
+    with pytest.raises(ClientFailure, match='invalid_client_response'):
+        QbittorrentWebApiClient(opener=opener).inspect(HASH)
 
 @pytest.mark.parametrize('body',[b'',b'Fails.',b'Ok',b'<html>Ok.</html>'])
 def test_webapi_ambiguous_add_is_not_accepted(body):
@@ -117,16 +146,17 @@ def test_v3_real_raw_review_delivery(tmp_path):
     assert '2165948' in client.submit.call_args.args[0].source_url
 
 
-def test_v3_real_review_changed_page_rejects_before_client(tmp_path):
+def test_v3_delivery_after_unrelated_listing_change(tmp_path):
     from test_agent_reviewed_flow import prepared
     from watch_v3.store import StateRepository
     from watch_v3.evidence import ReviewValidator,QualityPolicy
     from watch_v3.workflow import Workflow,Request
     raw_client,args,review=prepared(tmp_path)
-    repo=StateRepository(args.state); repo.migrate(); before=repo.find(track_id=review['track_id'])['progress']
+    repo=StateRepository(args.state); repo.migrate()
     raw_client.html=raw_client.html.replace('2166157','2169999')
     client=mock_client()
-    with pytest.raises(Exception,match='discovery_changed'):
-        Workflow(repo,client,ReviewValidator(raw_client)).deliver(Request('飙马野郎',args.review,QualityPolicy()))
-    client.submit.assert_not_called()
-    assert repo.find(track_id=review['track_id'])['progress']==before
+    result = Workflow(repo,client,ReviewValidator(raw_client)).deliver(Request('飙马野郎',args.review,QualityPolicy()))
+    assert result.status == 'delivery_recorded'
+    client.submit.assert_called_once()
+    assert result.receipt['info_hash'] == raw_client.detail.release.info_hash
+    assert repo.find(track_id=review['track_id'])['progress']['handled_episode'] == 2

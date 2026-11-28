@@ -93,13 +93,11 @@ def read(path, kind=None):
     return value
 
 
-def save(path, value):
-    from evidence_artifacts import output_path, register
-    path = output_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    register(path)
-    return path
+def save(path, value, state=None):
+    from evidence_artifacts import output_path, write_evidence
+    from runtime_paths import DEFAULT_STATE
+    state = state or DEFAULT_STATE
+    return write_evidence(output_path(path, state), value, state)
 
 
 def draft(track, listings, detail_path, intent, episode, policy=None):

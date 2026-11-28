@@ -41,7 +41,7 @@ def test_panel_rejects_standalone_schedule_context_and_receipts(tmp_path, monkey
     if automatic:
         prefix.append('--scheduled')
     close = ['close', '--run', 'unused', '--status', 'latest_unresolved', '--reason', 'await episode evidence']
-    for command in (['start', '--schedule-context', 'foreign.json'],
+    for command in (['start', '--schedule-context', 'foreign.json'], [*close, '--schedule-applied'],
                     [*close, '--schedule-snapshot', 'foreign.json', '--saved-intent', 'intent.json']):
         with pytest.raises(ValueError, match='panel_schedule_managed_by_plan'):
             panel.main([*prefix, 'search', *command])
@@ -130,3 +130,28 @@ def test_package_starts_with_exact_plan_binding_and_no_synthetic_track(tmp_path,
     assert code == 0 and result['status'] == 'package_scope_required'
     assert result['package_scope_binding']['bangumi_id'] == 12345
     assert StateRepository(state).find(track_id=plan['trackId']) is None
+
+
+def test_inbox_records_recovered_hash_and_leaves_requested_download_pending(tmp_path, monkeypatch):
+    import dsh_panel_download as inbox
+    from test_watch_v3 import prepared as pending_operation, mock_client, manifest
+    from watch_v3.clients import AcceptanceEvidence
+    from watch_v3.evidence import QualityPolicy
+    from dataclasses import asdict
+
+    state, plan, _ = prepared(tmp_path, monkeypatch)
+    repo = StateRepository(state)
+    requested_hash, old_hash = 'b' * 40, 'a' * 40
+    pending_operation(repo, tid='steel', episode=1, info_hash=old_hash)
+    folder = panel.result_path(state, 'wanted').parent
+    folder.mkdir(parents=True, exist_ok=True)
+    panel.update_result(state, plan, {'finds': [{'scope': 'regular', 'infoHash': requested_hash,
+        'reviewPath': str(manifest(folder, 'steel')), 'qualityPolicy': asdict(QualityPolicy())}]})
+    client = mock_client()
+    client.inspect.side_effect = lambda h: AcceptanceEvidence(h, h == old_hash)
+    assert inbox.submit(state, 'wanted', requested_hash, client=client)['status'] == 'download_pending'
+    downloads = panel.read(panel.result_path(state, 'wanted'), {})['downloads']
+    assert downloads[old_hash]['status'] == 'download_submitted'
+    assert downloads[requested_hash]['status'] == 'download_pending'
+    assert repo.find(track_id='steel')['progress']['handled_episode'] == 1
+    client.submit.assert_not_called()

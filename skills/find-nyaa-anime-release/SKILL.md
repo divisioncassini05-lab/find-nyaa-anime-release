@@ -84,8 +84,8 @@ manual file/env setup. Existing config is not proof of live connection success.
   assemble reviews from semantic decisions. Every add needs fresh
   validation and its matching process-local capability; raw magnets and serialized
   pass reports cannot authorize delivery.
-- v3 is the local delivery ledger and Bangumi cache/outbox. Recover pending work by its original
-  operation/hash before new retrieval. Only matching accepted receipts and committed
+- v3 is the local delivery ledger and Bangumi cache/outbox. Download runs automatically reconcile pending work by original hash.
+  Search and magnet-only requests skip client recovery. Only matching accepted receipts and committed
   progress count as delivery. Cloud writes retry independently of downloads.
   A scheduled run delivers at most one resource.
 - Check-only/link-only/no-download skips submission and progress changes. A missing

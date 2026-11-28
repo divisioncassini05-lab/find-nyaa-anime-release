@@ -7,11 +7,7 @@ description: Find and verify Nyaa anime releases, track with qBittorrent, and op
 
 Run commands from the absolute resource directory supplied by DSH, not the chat workspace.
 Use DSH file/terminal tools and an installed Python 3.11+ (python, python3, or py -3).
-Default to a DSH full-access session for this skill. When already full access, omit
-`sandbox_permissions` (an escalation request, not a session-mode setting). Follow the live
-terminal schema, including required justification for any permitted escalation.
-Reuse session authorization; do not ask separately for every directory.
-If the session is restricted, ask once to switch to full access; the skill cannot grant host permissions.
+Use the current session. If an operation actually requires more access, follow the live terminal schema.
 Only for an actual environment failure, use `python scripts/dsh_doctor.py` (read-only). No install-time commands run.
 Never use Codex tools, local Codex records or an assumed model/browser API. For creating
 or changing schedules and cleanup, read [DSH host integration](references/dsh-host-runtime.md).
@@ -95,8 +91,8 @@ Never request credentials in chat. Background runs do not show onboarding.
   assemble reviews from semantic decisions. Every add needs fresh
   validation and its matching process-local capability; raw magnets and serialized
   pass reports cannot authorize delivery.
-- v3 is the local delivery ledger and Bangumi cache/outbox. Recover pending work by its original
-  operation/hash before new retrieval. Only matching accepted receipts and committed
+- v3 is the local delivery ledger and Bangumi cache/outbox. Download runs automatically reconcile pending work by original hash.
+  Search and magnet-only requests skip client recovery. Only matching accepted receipts and committed
   progress count as delivery. Cloud writes retry independently of downloads.
   A scheduled run delivers at most one resource.
 - Check-only/link-only/no-download skips submission and progress changes. A missing

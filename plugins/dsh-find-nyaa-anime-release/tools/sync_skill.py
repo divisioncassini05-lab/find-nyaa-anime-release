@@ -91,19 +91,16 @@ def rebuild(source, output_root=None, *, emit=True):
         "                    if retain_tracks(repo.path, item.get('payload', {}).get('target_track_ids', [tid])):\n"
         "                        results.append({'track_id': tid, 'outbox_id': item['outbox_id'], 'status': 'panel_record_retained'})\n"
         '                        continue\n'))
-    edit('scripts/scheduled_watch.py', lambda text: text.replace('Agent calls automation_update', 'Agent calls schedule_edit'))
+    # DSH exposes a dated next fire time in addition to the weekly rule. Preserve
+    # that distinction only when confirming an uncertain host edit by readback.
     edit('scripts/scheduled_watch.py', lambda text: replace_once(text,
-        "def validate_intent(plan, snapshot, saved_intent):\n",
-        "def validate_intent(plan, snapshot, saved_intent):\n"
+        "def verify_application(plan, snapshot, saved_intent):\n",
+        "def verify_application(plan, snapshot, saved_intent):\n"
         "    if snapshot.get('retry_supported') is False:\n"
-        "        raise ValueError('retry_requires_single_weekly_asia_shanghai_rule')\n"))
-    edit('scripts/scheduled_watch.py', lambda text: replace_once(text,
-        "    return {'status':'schedule_verified'",
-        "    if 'raw_task' in snapshot and plan['next_retry_at']:\n"
-        "        due = snapshot['raw_task'].get('scheduledAt')\n"
-        "        if not isinstance(due, str) or timestamp(due) != timestamp(plan['next_retry_at']):\n"
-        "            raise ValueError('retry_date_not_applied')\n"
-        "    return {'status':'schedule_verified'"))
+        "        raise ValueError('retry_requires_single_weekly_asia_shanghai_rule')\n"
+        "    if 'raw_task' in snapshot and plan['next_retry_at'] and snapshot['rrule'] == plan['desired_rrule']:\n"
+        "        if timestamp(snapshot['raw_task']['scheduledAt']) != timestamp(plan['next_retry_at']):\n"
+        "            raise ValueError('retry_date_not_applied')\n"))
     edit('scripts/watch_v3/cli.py', lambda text: replace_once(text,
         "q.add_argument('--qbittorrent-save-path', type=Path)",
         "q.add_argument('--qbittorrent-save-path', help='Client-side path; kept verbatim for remote Web API')"))
@@ -168,11 +165,7 @@ def rebuild(source, output_root=None, *, emit=True):
         'Run commands from this skill directory. Read the matching workflow and load its\nsupporting references only when needed.',
         'Run commands from the absolute resource directory supplied by DSH, not the chat workspace.\n'
         'Use DSH file/terminal tools and an installed Python 3.11+ (python, python3, or py -3).\n'
-        'Default to a DSH full-access session for this skill. When already full access, omit\n'
-        '`sandbox_permissions` (an escalation request, not a session-mode setting). Follow the live\n'
-        'terminal schema, including required justification for any permitted escalation.\n'
-        'Reuse session authorization; do not ask separately for every directory.\n'
-        'If the session is restricted, ask once to switch to full access; the skill cannot grant host permissions.\n'
+        'Use the current session. If an operation actually requires more access, follow the live terminal schema.\n'
         'Only for an actual environment failure, use `python scripts/dsh_doctor.py` (read-only). No install-time commands run.\n'
         'Never use Codex tools, local Codex records or an assumed model/browser API. For creating\n'
         'or changing schedules and cleanup, read [DSH host integration](references/dsh-host-runtime.md).\n'

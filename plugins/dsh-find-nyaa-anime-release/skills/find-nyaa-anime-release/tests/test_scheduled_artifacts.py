@@ -9,23 +9,28 @@ from watch_v3.evidence import QualityPolicy
 from watch_v3.clients import ClientFailure
 
 
-def test_workspace_falls_back_when_preferred_root_denies_child_creation(tmp_path, monkeypatch):
-    import evidence_artifacts
+def test_workspace_falls_back_when_run_marker_cannot_be_written(tmp_path, monkeypatch):
+    import os
+    import tempfile
 
-    preferred = tmp_path / 'evidence'
-    fallback = tmp_path / 'evidence-fallback'
-    monkeypatch.setattr(evidence_artifacts, 'roots', lambda state=None: (preferred, fallback))
-    mkdir = Path.mkdir
+    temp = tmp_path / 'system-temp'
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, 'tempdir', str(temp))
+    original = os.replace
 
-    def deny_preferred(self, *args, **kwargs):
-        if self == preferred:
-            raise PermissionError('simulated protected evidence root')
-        return mkdir(self, *args, **kwargs)
+    def locked_marker(src, dst):
+        if Path(dst).is_relative_to(tmp_path / '.cache') and Path(dst).name == '.run.json':
+            error = PermissionError('sharing violation')
+            error.winerror = 32
+            raise error
+        return original(src, dst)
 
-    monkeypatch.setattr(Path, 'mkdir', deny_preferred)
-    run = new_workspace(tmp_path / 'state.json')
-    assert run.parent == fallback
-    assert (run / '.run.json').is_file()
+    monkeypatch.setattr(os, 'replace', locked_marker)
+    repo = make_repo(tmp_path)
+    run = new_workspace(repo.path)
+    assert run.is_relative_to(temp) and (run / '.run.json').is_file()
+    assert cleanup(repo, run=run)
+    assert not run.exists()
 
 
 def run_evidence(repo):

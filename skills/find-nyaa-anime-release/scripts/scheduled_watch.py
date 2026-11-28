@@ -12,7 +12,6 @@ import json
 import math
 import sys
 from pathlib import Path
-import re
 
 SHANGHAI = timezone(timedelta(hours=8), 'Asia/Shanghai')
 DAYS = ('MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU')
@@ -86,9 +85,8 @@ def plan_retry(data):
     """attempt is the current executed check: main=0, retries=1..3.
 
     window_start is the original main tick, not the temporary retry tick.
-    Scope hash is SHA-256 of the exact saved prompt, excluding the schedule.
     """
-    if not data.get('automation_id') or not re.fullmatch('[0-9a-f]{64}', data.get('scope_hash', '')):
+    if not data.get('automation_id'):
         raise ValueError('exact_automation_binding_required')
     if data.get('timezone') != 'Asia/Shanghai':
         raise ValueError('template_timezone_required')
@@ -103,7 +101,7 @@ def plan_retry(data):
         raise ValueError('window_not_started')
     end = start + timedelta(days=7)
     outcome = SEARCH_OUTCOMES.get(data['outcome'], data['outcome'])
-    result = {key: data[key] for key in ('automation_id', 'scope_hash', 'regular_rrule', 'timezone')}
+    result = {key: data[key] for key in ('automation_id', 'regular_rrule', 'timezone')}
     result.update(window_start=start.isoformat(), window_end=end.isoformat(), attempt=attempt,
                   outcome=outcome, desired_rrule=data['regular_rrule'], next_retry_at=None,
                   next_attempt=None, action='restore_regular', requires_saved_intent=True,
@@ -145,13 +143,8 @@ def plan_retry(data):
 
 
 def validate_intent(plan, snapshot, saved_intent):
-    if saved_intent != plan or plan.get('plan_id') != digest({k:v for k,v in plan.items() if k != 'plan_id'}):
-        raise ValueError('durable_intent_required')
     if snapshot.get('id') != plan['automation_id']:
         raise ValueError('automation_id_mismatch')
-    actual_scope = hashlib.sha256(snapshot['prompt'].encode('utf-8')).hexdigest()
-    if actual_scope != plan['scope_hash']:
-        raise ValueError('automation_scope_changed')
     if snapshot.get('status') != 'ACTIVE':
         raise ValueError('automation_not_active')
 
@@ -171,7 +164,7 @@ def prepare_update(plan, snapshot, saved_intent, now):
 
 
 def verify_application(plan, snapshot, saved_intent):
-    """Only live read-back plus the exact durable intent confirms a schedule change."""
+    """Confirm an uncertain host result against the current task."""
     validate_intent(plan, snapshot, saved_intent)
     if weekly_fields(snapshot['rrule']) != weekly_fields(plan['desired_rrule']):
         raise ValueError('schedule_not_applied')

@@ -93,6 +93,87 @@ def test_full_detail_then_semantic_decision_audits_once_and_cleans_without_progr
     assert sum(c[0] == 'detail' for c in client.calls) == 2  # collect + one fresh audit
 
 
+@pytest.mark.parametrize('enqueue', [False, True], ids=['magnet_with_old_operation', 'delivery'])
+def test_denied_cache_full_search_from_system_temp(tmp_path, monkeypatch, denied_evidence_cache, enqueue):
+    from types import SimpleNamespace
+    from test_watch_v3 import mock_client, prepared
+    from watch_v3 import cli
+
+    state = tmp_path / 'state.json'
+    repo = StateRepository(state)
+    repo.command('steel', 'create_track', identity={'title': '飙马野郎', 'aliases': ['Steel Ball Run']})
+    download = mock_client()
+    if enqueue:
+        monkeypatch.setattr(cli, 'client', lambda _: download)
+    else:
+        prepared(repo, tid='steel', episode=1)
+        monkeypatch.setattr(cli, 'client', lambda _: pytest.fail('Magnet lookup opened the download client'))
+    before = state.read_bytes()
+    source = Replay()
+    result = flow.start(state, track_id='steel', intent='latest_regular', query='Steel Ball Run',
+                        pages=1, client=source)
+    run = Path(result['run'])
+    assert result['status'] == 'listings_ready' and run.is_relative_to(denied_evidence_cache)
+    assert flow.details(state, run, ['2165948'], client=source)['status'] == 'details_ready'
+    final = flow.finish(state, run, decision(source), client=source, enqueue=enqueue,
+                        delivery_args=SimpleNamespace(qbittorrent_save_path=None))
+    if enqueue:
+        assert final['receipt']['accepted'] and final['receipt']['info_hash'] == source.detail.release.info_hash
+        assert final['progress']['handled_episode'] == 2
+        download.submit.assert_called_once()
+    else:
+        assert source.detail.release.info_hash in final['selected']['magnet']
+        assert state.read_bytes() == before
+    assert not run.exists()
+
+
+@pytest.mark.parametrize('enqueue', [False, True], ids=['scheduled_magnet', 'scheduled_download'])
+def test_only_download_start_resumes_existing_hash(scheduled_track, monkeypatch, enqueue):
+    from test_watch_v3 import prepared, mock_client
+    from watch_v3.clients import AcceptanceEvidence
+    from watch_v3 import cli
+
+    state, context, _ = scheduled_track
+    repo = StateRepository(state)
+    pending = prepared(repo, tid='fixture-tv', episode=1)
+    source, download = Replay(), mock_client()
+    download.inspect.side_effect = lambda h: AcceptanceEvidence(h, h == pending.info_hash)
+    monkeypatch.setattr(cli, 'client', lambda _: download if enqueue else pytest.fail('Read-only opened client'))
+    args = flow.parser().parse_args(['start', *(['--enqueue-qbittorrent'] if enqueue else [])])
+    before = state.read_bytes()
+    result = flow.start(state, track_id='fixture-tv', intent='latest_regular', schedule_context=context,
+                        delivery_args=args, query='Fixture TV', pages=1, client=source)
+    if enqueue:
+        assert result['status'] == 'recovered' and result['receipt']['info_hash'] == pending.info_hash
+        assert not source.calls
+    else:
+        assert result['status'] == 'listings_ready' and state.read_bytes() == before
+    download.submit.assert_not_called()
+
+
+def test_cache_rejecting_first_listing_write_still_returns_search_results(tmp_path, monkeypatch):
+    import os
+    import tempfile
+
+    temp = tmp_path / 'system-temp'
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, 'tempdir', str(temp))
+    replace_file = os.replace
+
+    def deny_listing(src, dst):
+        if Path(dst).is_relative_to(tmp_path / '.cache') and Path(dst).name == 'listing-1.json':
+            raise PermissionError('first listing write denied after creating the directory')
+        return replace_file(src, dst)
+
+    monkeypatch.setattr(os, 'replace', deny_listing)
+    state, client, response = setup(tmp_path, pages=1)
+    run = Path(response['run'])
+    assert response['status'] == 'listings_ready' and run.is_relative_to(temp)
+    assert flow.details(state, run, ['2165948'], client=client)['status'] == 'details_ready'
+    assert flow.finish(state, run, decision(client), client=client)['eligibility'] == 'passed'
+    assert not run.exists()
+
+
 def test_batch_queries_preserves_each_page_and_reports_actual_empty_query(tmp_path, monkeypatch):
     state, client, initial = setup(tmp_path, pages=1)
     original = flow.raw.listing
@@ -320,53 +401,34 @@ def scheduled_track(tmp_path):
     return state, context, dict(id='fixture-task', prompt=prompt, rrule=rule, status='ACTIVE')
 
 
-@pytest.mark.parametrize('blocked_roots', [1, 2])
-def test_scheduled_start_with_locked_evidence(scheduled_track, monkeypatch, capsys, blocked_roots):
-    import io
-    import sys
-    from evidence_artifacts import roots
-    import scheduled_watch
+def test_scheduled_cache_denial_still_starts_search(scheduled_track, denied_evidence_cache):
+    state, context, _ = scheduled_track
+    result = flow.start(state, track_id='fixture-tv', intent='latest_regular', schedule_context=context,
+                        query='Fixture TV', pages=1, client=Replay())
+    run = Path(result['run'])
+    assert result['status'] == 'listings_ready' and run.is_relative_to(denied_evidence_cache)
+    assert flow.load_session(state, run)[1]['schedule_context']['automation_id'] == context['automation_id']
+    flow.cleanup(StateRepository(state), run=run)
+    assert not run.exists()
 
-    state, context, snapshot = scheduled_track
-    primary, fallback = roots(state)
-    primary.mkdir(parents=True, exist_ok=True)
-    blocked = {primary} if blocked_roots == 1 else {primary, fallback}
-    mkdir = Path.mkdir
 
-    def enforce_permissions(path, *args, **kwargs):
-        if path.parent in blocked or path in blocked:
-            raise PermissionError('directory is read-only')
-        return mkdir(path, *args, **kwargs)
+def test_no_writable_directory_uses_normal_retry_budget(scheduled_track, monkeypatch):
+    from evidence_artifacts import WorkspaceUnavailable
 
-    monkeypatch.setattr(Path, 'mkdir', enforce_permissions)
-    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(context)))
-    args = flow.parser().parse_args(['--state', str(state), 'start', '--track-id', 'fixture-tv',
-                                    '--intent', 'latest_regular', '--schedule-context', '-',
-                                    '--query', 'Fixture TV', '--pages', '1'])
-    result = flow.execute(args, client=Replay())
-    if blocked_roots == 1:
-        run = Path(result['run'])
-        assert result['status'] == 'listings_ready' and run.parent == fallback
-        assert flow.load_session(state, run)[1]['schedule_context'] == context
-        flow.cleanup(StateRepository(state), run=run)
-        assert not run.exists()
-        return
+    def unavailable(_state):
+        raise WorkspaceUnavailable('cache and system temp are both read-only')
 
+    monkeypatch.setattr(flow, 'new_workspace', unavailable)
+    state, context, _ = scheduled_track
+    result = flow.start(state, track_id='fixture-tv', intent='latest_regular', schedule_context=context,
+                        query='Fixture TV', pages=1, client=Replay())
     assert result['status'] == 'schedule_pending' and result['run'] is None
     plan = result['plan']
     assert (plan['outcome'], plan['action'], plan['next_attempt']) == ('workspace_unavailable', 'retry', 1)
-    saved = json.loads(json.dumps(plan))
-    bundle = dict(plan=plan, saved_intent=saved, snapshot=snapshot)
-    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(bundle)))
-    assert scheduled_watch.main(['prepare', '--bundle-stdin', '--now', context['window_start']]) == 0
-    assert json.loads(capsys.readouterr().out)['status'] == 'update_required'
-    snapshot['rrule'] = plan['desired_rrule']
-    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(bundle)))
-    assert scheduled_watch.main(['verify', '--bundle-stdin']) == 0
-    assert json.loads(capsys.readouterr().out)['status'] == 'schedule_verified'
 
 
-def test_provisional_higher_episode_keeps_evidence_until_retry_verified(scheduled_track, monkeypatch):
+@pytest.mark.parametrize('confirmation', ['confirmed_tool_result', 'uncertain_readback'])
+def test_provisional_higher_episode_closes_after_scheduling(scheduled_track, monkeypatch, confirmation):
     state, context, snapshot = scheduled_track
     before = state.read_bytes()
     original_listing = flow.raw.listing
@@ -379,6 +441,7 @@ def test_provisional_higher_episode_keeps_evidence_until_retry_verified(schedule
         return result
 
     monkeypatch.setattr(flow.raw, 'listing', listing)
+    context.pop('scope_hash')
     context_file = state.with_name('context.json')
     context_file.write_text(json.dumps(context), encoding='utf-8')
     flags = ['--state', str(state), 'start', '--track-id', 'fixture-tv', '--intent', 'latest_regular',
@@ -393,20 +456,17 @@ def test_provisional_higher_episode_keeps_evidence_until_retry_verified(schedule
     plan = pending['plan']
     assert (plan['action'], plan['reason'], plan['next_attempt']) == ('retry', 'detail_incomplete', 1)
     assert flow.close(*close_args)['plan'] == plan
-    resumed = flow.execute(flow.parser().parse_args(flags), client=None)
-    assert resumed['run'] == str(run) and resumed['plan'] == plan
-    flow.cleanup(StateRepository(state), run=run)
-    assert (run / 'listing-1.json').is_file()
-    assert (run / 'session.json').is_file()
-    assert state.read_bytes() == before
-    with pytest.raises(ValueError, match='schedule_not_applied'):
-        flow.close(*close_args, schedule_snapshot=snapshot, saved_intent=plan)
-    assert (run / 'listing-1.json').is_file()
-    snapshot['rrule'] = plan['desired_rrule']
-    with pytest.raises(ValueError, match='durable_intent_required'):
-        flow.close(*close_args, schedule_snapshot=snapshot, saved_intent={**plan, 'attempt': 3})
-    assert flow.close(*close_args)['plan'] == plan
-    final = flow.close(*close_args, schedule_snapshot=snapshot, saved_intent=plan)
+    # Re-enter using the run saved in this task's memory.
+    assert (run / 'listing-1.json').is_file() and state.read_bytes() == before
+    if confirmation == 'uncertain_readback':
+        with pytest.raises(ValueError, match='schedule_not_applied'):
+            flow.close(*close_args, schedule_snapshot=snapshot)
+        assert (run / 'session.json').is_file()
+        snapshot.update(rrule=plan['desired_rrule'], prompt='Reworded for the same bound show.')
+        final = flow.close(*close_args, schedule_snapshot=snapshot)
+    else:
+        final = flow.execute(flow.parser().parse_args(['--state', str(state), 'close',
+            '--run', str(run), '--status', 'latest_unresolved', '--reason', reason, '--schedule-applied']))
     assert final['status'] == 'latest_unresolved'
     assert final['schedule_receipt']['status'] == 'schedule_verified'
     assert final['schedule_receipt']['plan_id'] == plan['plan_id']

@@ -52,19 +52,18 @@ class QbittorrentSubmitTests(unittest.TestCase):
 
     def test_other_installation_is_not_reused(self):
         with patch.object(qbt, "_desktop_processes", return_value=[{"path": "other/qbittorrent.exe"}]):
-            with self.assertRaises(qbt.SubmissionError) as error:
-                qbt.qbittorrent_process_running(Path("qbittorrent.exe"))
-        self.assertEqual(error.exception.code, "client_installation_conflict")
+            self.assertFalse(qbt.qbittorrent_process_running(Path("qbittorrent.exe")))
 
-    def test_absence_is_distinct_from_failed_probe(self):
+    def test_unavailable_process_probe_allows_cold_start(self):
+        import windows_client_runtime as runtime
         exe = Path("qbittorrent.exe")
-        with patch.object(qbt, "_desktop_processes", return_value=[]):
-            self.assertFalse(qbt.qbittorrent_process_running(exe))
-        with (patch.object(qbt, "_desktop_processes", side_effect=qbt.SubmissionError(
-                "denied", code="process_probe_failed")), patch.object(qbt, "_launch") as launch):
-            with self.assertRaises(qbt.SubmissionError):
-                qbt.ensure_qbittorrent_ready(exe)
-        launch.assert_not_called()
+        child = Mock()
+        child.poll.return_value = None
+        with (patch.object(runtime, "processes", side_effect=runtime.RuntimeErrorWithCode("CIM unavailable")),
+              patch.object(qbt, "_launch", return_value=child) as launch):
+            report = qbt.ensure_qbittorrent_ready(exe, settle_seconds=0)
+        self.assertTrue(report["client_started"])
+        launch.assert_called_once_with([str(exe), "--no-splash"])
 
     def test_zero_exit_without_client_is_diagnostic_not_generic_timeout(self) -> None:
         elapsed = [0.0]
@@ -97,10 +96,10 @@ class QbittorrentSubmitTests(unittest.TestCase):
     def test_permission_denial_is_not_a_transient_network_failure(self):
         import windows_client_runtime as runtime
         with patch.object(runtime, "launch", side_effect=runtime.RuntimeErrorWithCode(
-                "denied", "client_independent_launch_failed")):
+                "denied", "client_context_required")):
             with self.assertRaises(qbt.SubmissionError) as raised:
                 qbt._launch(["qbittorrent.exe"])
-        self.assertEqual(raised.exception.code, "client_independent_launch_failed")
+        self.assertEqual(raised.exception.code, "client_context_required")
         self.assertFalse(raised.exception.retryable)
 
     def test_extracts_hex_and_base32_btih(self) -> None:

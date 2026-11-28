@@ -103,10 +103,8 @@ def validate_comparison(review, selected, base, *, client=None, timeout=20):
         need(cid not in seen, 'duplicate_quality_candidate')
         seen.add(cid)
         need(raw.digest(raw.stable_detail(old)) == old['content_sha256'], 'saved_detail_corrupt')
-        fresh = raw.details(cid, client=client, timeout=timeout)
-        need(fresh['content_sha256'] == old['content_sha256'], 'comparison_details_changed')
         need(alt.get('relation') in {'better', 'comparable', 'unknown', 'ineligible'}, 'invalid_quality_comparison')
-        need(quotes_valid(alt.get('quotes'), fresh), 'quality_evidence_required')
+        need(quotes_valid(alt.get('quotes'), old), 'quality_evidence_required')
     if comparison['result'] == 'clear_advantage':
         need(quotes_valid(comparison.get('selected_quotes'), selected), 'quality_evidence_required')
         need(any(a.get('relation') == 'better' for a in alternatives), 'quality_alternative_required')

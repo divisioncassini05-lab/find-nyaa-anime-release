@@ -35,14 +35,16 @@ def test_configured_missing_installation_does_not_silently_fallback(tmp_path):
         qbt.find_executable(tmp_path / "missing.exe")
 
 
-def test_multiple_active_installations_are_a_conflict(tmp_path):
-    with (patch.dict(os.environ, {}, clear=True),
-          patch.object(qbt.os, "name", "nt"),
-          patch.object(qbt, "_desktop_processes", return_value=[
-              {"path": str(tmp_path / "a.exe")}, {"path": str(tmp_path / "b.exe")}])):
-        with pytest.raises(qbt.SubmissionError) as error:
-            qbt.find_executable()
-    assert error.value.code == "client_installation_conflict"
+def test_configured_installation_wins_with_multiple_running_copies(tmp_path):
+    configured = tmp_path / "configured.exe"
+    other = tmp_path / "other.exe"
+    configured.touch()
+    other.touch()
+    with (patch.object(qbt, "_desktop_processes", return_value=[
+            {"path": str(other)}, {"path": str(configured)}]),
+          patch.dict(os.environ, {"QBITTORRENT_EXE": str(other)})):
+        assert qbt.find_executable(configured) == configured.resolve()
+        assert qbt.qbittorrent_process_running(configured)
 
 
 def test_registry_installation_precedes_legacy_portable_path(tmp_path):
@@ -74,9 +76,7 @@ def test_newer_portable_beats_running_registered_version_and_detects_updates(tmp
           patch.object(qbt.shutil, "which", return_value=None),
           patch.object(runtime, "executable_versions", return_value=versions) as read):
         assert qbt.find_executable() == portable.resolve()
-        with pytest.raises(qbt.SubmissionError) as error:
-            qbt.qbittorrent_process_running(portable)
-        assert error.value.code == "client_installation_conflict"
+        assert not qbt.qbittorrent_process_running(portable)
         versions[str(registered.resolve()).casefold()] = (6, 0, 0, 0)
         assert qbt.find_executable() == registered.resolve()
         assert read.call_count == 2
@@ -97,7 +97,7 @@ def test_equal_versions_prefer_running_copy(tmp_path):
         assert qbt.find_executable() == active.resolve()
 
 
-def test_unknown_version_does_not_silently_select_old_copy(tmp_path):
+def test_known_executable_is_usable_when_version_probe_is_unavailable(tmp_path):
     exe = tmp_path / "qbittorrent.exe"
     exe.touch()
     with (patch.dict(os.environ, {}, clear=True),
@@ -107,21 +107,19 @@ def test_unknown_version_does_not_silently_select_old_copy(tmp_path):
           patch.object(qbt.shutil, "which", return_value=None),
           patch.object(runtime, "executable_versions",
                        side_effect=runtime.RuntimeErrorWithCode("unreadable"))):
-        with pytest.raises(qbt.SubmissionError) as error:
-            qbt.find_executable()
-    assert error.value.code == "executable_version_unverified"
+        assert qbt.find_executable() == exe.resolve()
 
 
-def test_broker_failure_never_falls_back_to_direct_client_launch():
+def test_unavailable_wmi_launch_falls_back_to_normal_argv():
+    command = [r"C:\Apps with spaces\qbittorrent.exe", "--no-splash"]
     with (patch.object(qbt.os, "name", "nt"),
           patch("client_context.require_context", return_value={"ok": True}),
-          patch.object(runtime, "_powershell_json", return_value={"return_value": 2, "pid": 0}),
+          patch.object(runtime, "_powershell_json", side_effect=runtime.RuntimeErrorWithCode("CIM unavailable")),
           patch.object(qbt.subprocess, "Popen") as direct):
-        with pytest.raises(qbt.SubmissionError) as error:
-            qbt._launch(["qbittorrent.exe"])
-    assert error.value.code == "client_independent_launch_failed"
-    assert error.value.retryable is False
-    direct.assert_not_called()
+        assert qbt._launch(command) is direct.return_value
+    assert direct.call_count == 1
+    assert direct.call_args.args[0] == command
+    assert not direct.call_args.kwargs.get("shell", False)
 
 
 def test_broker_preserves_argv_without_executing_shell_syntax():

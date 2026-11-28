@@ -93,16 +93,7 @@ same/different-track concurrency. Run `pytest -q -p no:cacheprovider`.
 
 ## Temporary evidence lifecycle
 
-`evidence_artifacts.py` owns indexed files below the tracking state's
-`.cache/evidence` directory and its managed sibling `.cache/evidence-fallback`.
-A new run tries the sibling if it cannot create and register its workspace in the preferred location.
-`workspace` creates one UUID run per retrieval;
-relative/root-Download output filenames are redirected to managed scratch space.
-The CLI reports the actual output path. Successful delivery and recovery clean
-owned evidence; failure retains uncommitted-operation references. Ended runs can
-explicitly `cleanup --run`; unreferenced 48-hour-old files are swept on later runs.
-Cleanup failures never change a delivery receipt or progress. State, committed
-attestations, external files, locks and downloaded media are outside this collector.
+A run owns its temporary evidence directory. The first choice is the tracking cache. On creation or write errors the skill uses system temporary storage. Each step returns the usable run or output path. Cleanup removes the finished run and retains active delivery evidence.
 
 ## Scheduled new-anime template
 
@@ -113,7 +104,6 @@ pins verified scope, original schedule and quality policy; actual app ID and sav
 prompt SHA-256 are bound after creation. Runtime memory holds only schedule windows,
 attempts and external-update intents; progress stays in v3. The read-only
 scheduled_watch.py planner enforces four-hour same-task retries capped at three and
-requires durable intent plus current configuration before preparing an app update.
-Read-back verification handles a lost tool response without creating a second task.
+reuses the task's ID and bound track. Record the plan, apply the change to the existing task and use readback when its result is uncertain.
 Completed/pending-cleanup tracks route to outbox, not new discovery. Updating the
 template does not automatically rewrite existing schedules.

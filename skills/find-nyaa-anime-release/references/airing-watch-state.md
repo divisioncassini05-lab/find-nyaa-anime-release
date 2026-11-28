@@ -64,12 +64,7 @@ movies, batches, specials, discovery results, review approval or failed client h
 Use watch deliver after full review. The operation is persisted before preflight and
 client submission. Only matching accepted receipts with already_present, submitted or
 submitted_verified advance progress. Video download completion is not required.
-`accepted_receipt_commit_failed` retains the original receipt/operation; recover it
-without discovery or candidate substitution:
-
-```powershell
-python scripts/watch.py recover --operation OPERATION_ID
-```
+The next authorized download automatically commits an existing accepted receipt or looks up the original hash. Confirmed absence clears the pending operation. Magnet-only searches skip this step.
 
 Already committed operations never submit again. Latest at/below handled progress is
 not a new delivery; distinguish it from a new client's already_present acceptance.

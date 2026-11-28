@@ -206,14 +206,15 @@ def binding_toml(snapshot):
     return '\n'.join(key + ' = ' + json.dumps(value, ensure_ascii=False) for key, value in fields.items()) + '\n'
 
 
-def retry_edit(plan, snapshot, saved_intent, now=None):
-    fresh(snapshot['observed_at'], now)
+def retry_edit(plan, snapshot, saved_intent=None, now=None):
     if not snapshot.get('retry_supported'):
         raise ValueError('retry_requires_single_weekly_asia_shanghai_rule')
     from scheduled_watch import prepare_update, weekly_fields, SHANGHAI
     current = (now or now_utc()).astimezone(SHANGHAI)
     decision = prepare_update(plan, snapshot, saved_intent, current.isoformat())
-    if decision['status'] == 'already_applied':
+    due = plan.get('next_retry_at')
+    if decision['status'] == 'already_applied' and (not due or
+            timestamp(snapshot['raw_task']['scheduledAt']) == timestamp(due)):
         return decision
     updated = snapshot['raw_task'].get('updatedAt')
     if not isinstance(updated, str) or not updated:
@@ -243,8 +244,9 @@ def main(argv=None):
     sub.add_argument('--output', type=Path, required=True)
     sub.add_argument('--toml', type=Path)
     sub = commands.add_parser('retry-edit')
-    for field in ('plan', 'snapshot', 'saved-intent'):
+    for field in ('plan', 'snapshot'):
         sub.add_argument('--' + field, type=Path, required=True)
+    sub.add_argument('--saved-intent', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.command == 'import-inventory':
@@ -259,7 +261,8 @@ def main(argv=None):
                       'scope_hash': snapshot['scope_hash'], 'retry_supported': snapshot['retry_supported'],
                       'memory_directory': snapshot['memory_directory']}
         else:
-            result = retry_edit(read_json(args.plan), read_json(args.snapshot), read_json(args.saved_intent))
+            result = retry_edit(read_json(args.plan), read_json(args.snapshot),
+                                read_json(args.saved_intent) if args.saved_intent else None)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:

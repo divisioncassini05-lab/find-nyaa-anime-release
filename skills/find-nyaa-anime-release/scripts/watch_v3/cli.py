@@ -185,8 +185,7 @@ def run(argv=None):
                 from .bangumi_cli import run as run_bangumi
                 result = run_bangumi(args, repo)
             elif args.command == 'workspace':
-                from evidence_artifacts import new_workspace, collect_expired
-                collect_expired(args.state)
+                from evidence_artifacts import new_workspace
                 result = {'status':'workspace_created', 'run_dir':str(new_workspace(args.state))}
             elif args.command == 'cleanup':
                 from evidence_artifacts import cleanup
@@ -202,11 +201,11 @@ def run(argv=None):
                     result = DiscoveryService().discover(args.title, args.page)
                     if args.output:
                         from anime_release.raw_evidence import save
-                        save(args.output, result)
+                        args.output = save(args.output, result, args.state)
             elif args.command == 'detail':
                 result = DiscoveryService().detail(args.candidate_id)
                 from anime_release.raw_evidence import save
-                save(args.output, result)
+                args.output = save(args.output, result, args.state)
             elif args.command == 'create':
                 result = repo.command(args.track_id, 'create_track', **read_json(args.identity))
             elif args.command == 'review':
@@ -220,7 +219,7 @@ def run(argv=None):
                     from quality_review import policy_from_args
                     result = DiscoveryService().draft(show, args.listing, args.detail, args.intent, args.episode, policy_from_args(args))
                     from anime_release.raw_evidence import save
-                    save(args.output, result)
+                    args.output = save(args.output, result, args.state)
             elif args.command == 'deliver':
                 manifest = ReviewManifest.load(args.review)
                 if args.latest:

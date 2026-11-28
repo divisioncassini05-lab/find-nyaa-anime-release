@@ -31,24 +31,29 @@ def submit(state, plan_id, info_hash, *, client=None, validator=None, evidence_c
             args = parser().parse_args(['--state', str(state), 'recover', '--operation', 'panel'])
             client = configured_client(args)
         status = 'download_pending'
-        reason = None
+        reason = accepted_hash = None
         try:
             if entry['scope'] == 'regular':
                 repo = StateRepository(state)
                 show = repo.find(track_id=plan['trackId']) or {}
                 previous = next((op for op in show.get('operations', {}).values()
-                                 if op.get('info_hash') == info_hash and op.get('kind') == 'regular'), None)
-                workflow = Workflow(repo, client, validator=validator)
-                result = workflow.recover(previous['operation_id']) if previous else workflow.deliver(
-                    Request(None, review_path, QualityPolicy(**entry['qualityPolicy'])))
-                result = asdict(result)
+                                 if op.get('committed') and op.get('info_hash') == info_hash
+                                 and op.get('kind') == 'regular'), None)
+                if previous:
+                    result = {'status': 'already_accepted', 'receipt': previous['receipt']}
+                else:
+                    result = asdict(Workflow(repo, client, validator=validator).deliver(
+                        Request(None, review_path, QualityPolicy(**entry['qualityPolicy']))))
             else:
                 from package_release import deliver
                 result = deliver(review_path, entry['qualityPolicy'], file.parent / 'deliveries',
                                  client, evidence_client=evidence_client)
-            if result['status'] in {'delivery_recorded', 'already_accepted', 'recovered', 'accepted_receipt_commit_failed'}:
-                status = 'download_submitted'
-            elif result['status'] not in {'available_enqueue_failed', 'recovery_required'}:
+            accepted = result.get('receipt') or {}
+            if accepted.get('accepted') is True:
+                accepted_hash = accepted['info_hash']
+                if accepted_hash == info_hash:
+                    status = 'download_submitted'
+            elif result['status'] not in {'available_enqueue_failed', 'recovery_required', 'recovery_failed'}:
                 status = 'resource_review_required'
         except Exception as exc:
             # Never return credential-bearing exception strings to the page.
@@ -57,6 +62,8 @@ def submit(state, plan_id, info_hash, *, client=None, validator=None, evidence_c
                 status = 'resource_review_required'
             reason = 'submission_unconfirmed' if status == 'download_pending' else 'evidence_changed'
         downloads = panel.read(file, {}).get('downloads', {})
+        if accepted_hash and accepted_hash != info_hash:
+            downloads[accepted_hash] = {'status': 'download_submitted'}
         downloads[info_hash] = {'status': status, 'checkedAt': datetime.now(timezone.utc).isoformat(), 'reason': reason}
         panel.update_result(state, plan, {'downloads': downloads})
         return {'status': status}

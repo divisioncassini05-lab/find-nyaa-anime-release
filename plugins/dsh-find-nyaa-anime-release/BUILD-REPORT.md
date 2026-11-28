@@ -1,3 +1,16 @@
+# Build verification: 0.2.15
+
+- Cache creation or write failure moves the run to system temporary storage. Offline
+  replays exercised discovery, detail collection, candidate review, client acceptance
+  and cleanup, including a failure after the first listing had already been fetched.
+- Revalidation reads the selected release. Weekly and panel downloads reconcile a
+  pending hash before discovery. Link-only checks run with an unreachable client.
+  Weekly retries use the original task, at four-hour intervals up to three times.
+- The core Python suite passed 817 tests, DSH Python passed 932, and Node passed
+  319. Each Python run skipped three and excluded the live test. Node skipped five
+  optional host integrations. Seven distribution checks passed. Client and scheduler
+  scenarios used fixtures.
+
 # Build verification: 0.2.14
 
 - Scheduled searches use the sibling managed cache when workspace creation fails.

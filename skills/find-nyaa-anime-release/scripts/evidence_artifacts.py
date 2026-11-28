@@ -1,64 +1,59 @@
-"""Owned temporary evidence: bounded output paths and reference-aware cleanup.
-
-Only indexed files below the evidence root can ever be removed. State, receipts,
-external input files and artifacts referenced by uncommitted operations are excluded.
-"""
-from __future__ import annotations
-from datetime import datetime, timezone
-from pathlib import Path
+"""A temporary evidence directory belongs to one run."""
+import hashlib
+import tempfile
+import shutil
 import json
-import uuid
-import time
-from contextlib import ExitStack
+from pathlib import Path
 from runtime_paths import DEFAULT_STATE
-from anime_release.storage import atomic_json, file_lock
+from anime_release.storage import atomic_json
 
 
 def roots(state=DEFAULT_STATE):
-    """Return the preferred and fallback managed evidence roots.
+    state = Path(state).resolve()
+    key = hashlib.sha256(str(state).casefold().encode()).hexdigest()[:16]
+    return state.parent / '.cache' / 'evidence', Path(tempfile.gettempdir()).resolve() / ('nyaa-evidence-' + key)
 
-    Some Windows-managed workspaces keep an existing ``evidence`` directory
-    readable but deny creation of new children below it.  Keep that directory
-    for legacy runs and use a sibling for new runs when necessary.
-    """
-    cache = Path(state).resolve().parent / '.cache'
-    paths = (cache / 'evidence', cache / 'evidence-fallback')
-    if any(path.resolve() != path for path in paths):
-        raise ValueError('managed_evidence_root_redirected')
-    return paths
+
+def managed_roots(state):
+    primary, temporary = roots(state)
+    return primary, temporary, primary.with_name('evidence-fallback')
+
+
+def owned_run(path, state):
+    path = Path(path).absolute()
+    if path != path.resolve() or path.parent not in managed_roots(state):
+        return False
+    marker = path / '.run.json'
+    try:
+        return not marker.is_symlink() and json.loads(marker.read_text(encoding='utf-8-sig')) == {
+            'kind': 'watch-evidence-run', 'state': str(Path(state).resolve())}
+    except (OSError, ValueError):
+        return False
 
 
 class WorkspaceUnavailable(PermissionError):
-    """Both managed locations rejected a new run before discovery."""
+    """Neither cache nor system temporary storage was writable."""
 
 
 def root(state=DEFAULT_STATE):
     return roots(state)[0]
 
 
-def _inside(path, base):
-    return path != base and path.is_relative_to(base)
-
-
-def new_workspace(state=DEFAULT_STATE):
-    for base in roots(state):
-        path = base / (datetime.now().strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:12])
-        created = False
+def new_workspace(state=DEFAULT_STATE, *, temporary=False):
+    locations = roots(state)
+    for base in locations[1:] if temporary else locations:
+        folder = None
         try:
-            path.mkdir(parents=True, exist_ok=False)
-            created = True
-            # Later registration uses this same lock. Check it before doing any retrieval.
-            with file_lock(base / '.artifacts.lock'):
-                atomic_json(path / '.run.json', {'kind':'watch-evidence-run', 'state':str(Path(state).resolve())})
-            return path
-        except PermissionError as exc:
-            last_error = exc
-            if created:
-                try:
-                    path.rmdir()  # Only an empty directory created by this attempt.
-                except OSError:
-                    pass
-    raise WorkspaceUnavailable('managed evidence workspace unavailable') from last_error
+            if base.resolve() != base:
+                continue
+            base.mkdir(parents=True, exist_ok=True)
+            folder = Path(tempfile.mkdtemp(prefix='run-', dir=base))
+            atomic_json(folder / '.run.json', {'kind':'watch-evidence-run', 'state':str(Path(state).resolve())})
+            return folder
+        except OSError:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
+    raise WorkspaceUnavailable('evidence workspace unavailable')
 
 
 def output_path(path, state=DEFAULT_STATE):
@@ -68,10 +63,10 @@ def output_path(path, state=DEFAULT_STATE):
         if '..' in path.parts:
             raise ValueError('evidence_output_parent_traversal')
         for base in roots(state):
-            folder = base / 'scratch' / datetime.now().strftime('%Y%m%d')
+            folder = base / 'scratch' / 'outputs'
             try:
                 folder.mkdir(parents=True, exist_ok=True)
-            except PermissionError:
+            except OSError:
                 if base == roots(state)[-1]:
                     raise
                 continue
@@ -86,7 +81,7 @@ def input_path(path, state=DEFAULT_STATE):
     # Compatibility for callers using the same bare name after output redirection.
     if not path.is_absolute() or path.parent.resolve() == Path(DEFAULT_STATE).resolve().parent.parent:
         candidates = []
-        for base in roots(state):
+        for base in managed_roots(state):
             candidates.extend((base / 'scratch').glob('*/' + path.name))
         if len(candidates) == 1:
             return candidates[0].resolve()
@@ -95,180 +90,94 @@ def input_path(path, state=DEFAULT_STATE):
     return path.resolve()
 
 
-def _owner(path, state):
-    path = path.resolve()
-    for base in roots(state):
-        base = base.resolve()
-        if not _inside(path, base):
-            continue
-        for parent in path.parents:
-            if parent == base:
-                break
-            if (parent / '.run.json').is_file():
-                return parent
-        return path.parent
-    return None
+def current_run(folder, state):
+    folder = Path(folder).absolute()
+    cache, temporary, legacy = managed_roots(state)
+    relocated = temporary / folder.name
+    if folder.parent in (cache, legacy) and owned_run(relocated, state):
+        return relocated
+    return folder
+
+
+def write_evidence(path, value, state=DEFAULT_STATE):
+    path = Path(path).absolute()
+    cache, temporary, legacy = managed_roots(state)
+    path = current_run(path.parent, state) / path.name
+    try:
+        atomic_json(path, value)
+        return path
+    except OSError:
+        if path.parent.parent == temporary and owned_run(path.parent, state):
+            raise WorkspaceUnavailable('system temporary directory unavailable')
+        if path.parent == cache / 'scratch' / 'outputs':
+            target = temporary / 'scratch' / 'outputs' / path.name
+            atomic_json(target, value)
+            return target
+        if path.parent.parent not in (cache, legacy) or not owned_run(path.parent, state):
+            raise
+    # Stage a copy before switching reported paths. Old paths remain usable on re-entry.
+    staging = new_workspace(state, temporary=True)
+    destination = temporary / path.parent.name
+    try:
+        for source in path.parent.glob('*.json'):
+            if source.name != '.run.json' and source.is_file() and not source.is_symlink():
+                shutil.copyfile(source, staging / source.name)
+        atomic_json(staging / path.name, value)
+        staging.rename(destination)
+    except OSError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise WorkspaceUnavailable('system temporary directory unavailable') from exc
+    return destination / path.name
 
 
 def register(path, state=DEFAULT_STATE):
-    path = Path(path).resolve()
-    owner = _owner(path, state)
-    if owner is None:
-        return
-    owner_base = next(base for base in roots(state) if _inside(path, base))
-    with file_lock(owner_base / '.artifacts.lock'):
-        index = owner / '.artifacts.json'
-        data = json.loads(index.read_text(encoding='utf-8')) if index.exists() else {'files':[]}
-        relative = str(path.relative_to(owner))
-        if relative not in data['files']:
-            data['files'].append(relative)
-        atomic_json(index, data)
-
-
-def _paths(value, base):
-    found = set()
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key in {'review_path','detail_report','torrent_path','completion_report','cleanup_receipt_path'} and isinstance(item,str):
-                p = Path(item)
-                found.add((p if p.is_absolute() else base / p).resolve())
-            elif key == 'listing_reports' and isinstance(item,list):
-                for text in item:
-                    if isinstance(text,str):
-                        p = Path(text); found.add((p if p.is_absolute() else base / p).resolve())
-            else:
-                found.update(_paths(item,base))
-    elif isinstance(value,list):
-        for item in value:
-            found.update(_paths(item,base))
-    return found
+    """Compatibility for old callers. Evidence is owned as a directory."""
 
 
 def cleanup(repo, *, review=None, run=None, expired=False, purge_tracks=None):
-    bases = [base.resolve() for base in roots(repo.path) if base.is_dir()]
+    folders = set()
     if run or review:
-        target = Path(run).resolve() if run else input_path(review, repo.path)
-        scoped = [base for base in bases if _inside(target, base)]
-        if scoped:
-            bases = scoped
-    if not bases:
-        return {'deleted':0, 'retained':0}
-    deleted = retained = retained_owned = 0
-    # State lock prevents preparing a delivery while its inputs are being removed.
-    with file_lock(repo.path.with_suffix(repo.path.suffix + '.lock')), ExitStack() as locks:
-        for base in bases:
-            locks.enter_context(file_lock(base / '.artifacts.lock'))
-        state = repo.read()
-        protected = set()
-        purge_tracks = set(purge_tracks or ())
-        owned_refs, other_refs = set(), set()
-        for show in state['shows']:
-            refs = set()
-            for base in bases:
-                refs.update(_paths(show, base))
-            (owned_refs if show['track_id'] in purge_tracks else other_refs).update(refs)
-        if purge_tracks:
-            # Completed operations belonging to other tracks may share a run.
-            protected.update(other_refs)
-        pending_without_paths = False
-        for show in state['shows']:
-            for operation in show.get('operations',{}).values():
-                if not operation.get('committed'):
-                    refs = set()
-                    for base in bases:
-                        refs.update(_paths(operation, base))
-                    protected.update(refs)
-                    pending_without_paths |= not bool(refs)
-        if pending_without_paths:
-            return {'deleted':0, 'retained':'pending_operation_without_paths',
-                    'retained_owned': bool(owned_refs)}
-        targets = set()
-        targets.update(owned_refs)
-        exclusive_runs = set()
-        for path in owned_refs:
-            run_owner = _owner(path, repo.path)
-            if (run_owner and (run_owner / '.run.json').is_file()
-                    and not any(_inside(p, run_owner) for p in other_refs)):
-                exclusive_runs.add(run_owner)
-        owner = None
-        if review:
-            review = input_path(review,repo.path)
-            if review.is_file():
-                targets.add(review)
-                targets.update(_paths(json.loads(review.read_text(encoding='utf-8-sig')), review.parent))
-                owner = _owner(review,repo.path)
-                if owner and not (owner / '.run.json').is_file():
-                    owner = None  # shared scratch directory: delete only review dependencies
-        if run:
-            owner = Path(run).resolve()
-            if not any(_inside(owner, base) for base in bases) or not (owner / '.run.json').is_file():
-                raise ValueError('cleanup_requires_owned_run')
-        for base in bases:
-            for index in list(base.rglob('.artifacts.json')):
-                if index.is_symlink() or not _inside(index.resolve(),base):
+        folder = Path(run).absolute() if run else Path(review).resolve().parent
+        active = current_run(folder, repo.path)
+        if owned_run(active, repo.path):
+            folders.add(active)
+        elif run and folder.exists():
+            raise ValueError('cleanup_requires_owned_run')
+    for track_id in purge_tracks or ():
+        show = repo.find(track_id=track_id) or {}
+        paths = [op.get('review_path') for op in show.get('operations', {}).values()]
+        paths.append((show.get('broadcast', {}).get('completion') or {}).get('completion_report'))
+        paths.extend((action.get('receipt') or {}).get('cleanup_receipt_path') for action in show.get('outbox', []))
+        for path in filter(None, paths):
+            folder = current_run(Path(path).resolve().parent, repo.path)
+            if owned_run(folder, repo.path):
+                folders.add(folder)
+    deleted = retained = 0
+    for folder in folders:
+        try:
+            session = folder / 'session.json'
+            data = json.loads(session.read_text(encoding='utf-8-sig')) if session.is_file() else {}
+            if data.get('schedule_close') and not data.get('schedule_receipt'):
+                retained += 1
+                continue
+            manifest = Path(review) if review else folder / 'review.json'
+            if manifest.is_file() and not data.get('track_id'):
+                data = json.loads(manifest.read_text(encoding='utf-8-sig'))
+            if data.get('track_id'):
+                show = repo.find(track_id=data['track_id']) or {}
+                if any(not op.get('committed') and op.get('review_path') and
+                       Path(op['review_path']).resolve().parent == folder for op in show.get('operations', {}).values()):
+                    retained += 1
                     continue
-                data = json.loads(index.read_text(encoding='utf-8'))
-                session_path = index.parent / 'session.json'
-                if 'session.json' in data['files'] and session_path.is_file() and not session_path.is_symlink():
-                    try:
-                        session = json.loads(session_path.read_text(encoding='utf-8-sig'))
-                        pending = session.get('schedule_close') if isinstance(session, dict) else None
-                        awaiting_schedule = pending and not session.get('schedule_receipt') and (
-                            datetime.now(timezone.utc) < datetime.fromisoformat(pending['plan']['window_end']))
-                    except (OSError, ValueError, KeyError, TypeError):
-                        awaiting_schedule = True  # Keep this run available for repair.
-                    if awaiting_schedule:
-                        retained += len(data['files'])
-                        retained_owned += int(bool(purge_tracks and index.parent in exclusive_runs))
-                        continue
-                remaining = []
-                for name in data['files']:
-                    lexical = index.parent / name
-                    path = lexical.resolve()
-                    if lexical.is_symlink() or not _inside(path,index.parent.resolve()) or not _inside(path,base):
-                        remaining.append(name); retained += 1; continue
-                    if not path.exists():
-                        continue
-                    requested = (path in targets or owner is not None and _inside(path,owner)
-                                 or any(_inside(path, folder) for folder in exclusive_runs))
-                    stale = expired and time.time() - path.stat().st_mtime > 48 * 3600
-                    if path in protected or not (requested or stale):
-                        retained_owned += bool(purge_tracks and requested)
-                        remaining.append(name); retained += 1; continue
-                    # Leave everything in a run alone when another operation needs it.
-                    run_owner = _owner(path,repo.path)
-                    if run_owner and (run_owner / '.run.json').is_file() and any(_inside(p,run_owner) for p in protected):
-                        retained_owned += bool(purge_tracks and requested)
-                        remaining.append(name); retained += 1; continue
-                    path.unlink()
-                    deleted += 1
-                if remaining:
-                    if remaining != data['files']:
-                        atomic_json(index, {'files':remaining})
-                else:
-                    index.unlink()
-                    marker = index.parent / '.run.json'
-                    if marker.is_file() and set(index.parent.iterdir()) == {marker}:
-                        marker.unlink()
-                    if not any(index.parent.iterdir()):
-                        index.parent.rmdir()
-            # A no-results run may have created a directory but no evidence files.
-            for marker in list(base.glob('*/.run.json')):
-                folder = marker.parent.resolve()
-                if marker.is_symlink() or not _inside(folder,base):
-                    continue
-                ended = owner == folder or folder in exclusive_runs
-                stale = expired and time.time() - marker.stat().st_mtime > 48 * 3600
-                if (ended or stale) and set(folder.iterdir()) == {marker}:
-                    marker.unlink()
-                    folder.rmdir()
-    return {'deleted':deleted, 'retained':retained, 'retained_owned':retained_owned}
-
-
-def collect_expired(state=DEFAULT_STATE):
-    from watch_v3.store import StateRepository
-    try:
-        return cleanup(StateRepository(state), expired=True)
-    except (OSError,ValueError,KeyError,RuntimeError):
-        # Artifact housekeeping must never turn accepted delivery into a failure.
-        return {'status':'cleanup_pending'}
+            count = sum(1 for p in folder.iterdir() if not p.name.startswith('.'))
+            shutil.rmtree(folder)
+            primary, temporary, legacy = managed_roots(repo.path)
+            if folder.parent == temporary:
+                for base in (primary, legacy):
+                    previous = base / folder.name
+                    if owned_run(previous, repo.path):
+                        shutil.rmtree(previous, ignore_errors=True)
+            deleted += count
+        except (OSError, ValueError):
+            retained += 1
+    return {'deleted': deleted, 'retained': retained, 'retained_owned': retained if purge_tracks else 0}

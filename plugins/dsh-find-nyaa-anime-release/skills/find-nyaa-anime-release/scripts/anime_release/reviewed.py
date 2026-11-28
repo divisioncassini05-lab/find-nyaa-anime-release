@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict
-from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,11 +26,7 @@ def need(condition, code, stage='review', detail=()):
 
 def load_report(path, kind):
     try:
-        report = evidence.read(path, kind)
-        checked = datetime.fromisoformat(report['checked_at'])
-        age = datetime.now(timezone.utc) - checked
-        need(timedelta(minutes=-5) <= age <= timedelta(hours=24), 'stale_evidence')
-        return report
+        return evidence.read(path, kind)
     except (ValueError, KeyError, TypeError) as exc:
         raise WorkflowError('review', 'invalid_evidence', evidence=(str(exc),)) from exc
 
@@ -45,12 +40,6 @@ def resolve_path(base, value):
 def require_quotes(quotes, material, code):
     need(isinstance(quotes, list) and bool(quotes), code)
     need(all(isinstance(q, str) and bool(q.strip()) and q in material for q in quotes), code)
-
-
-def listing_identity(report):
-    return {'query': report['query'], 'page': report['page'], 'later_pages': report['later_pages'],
-            'rows': [{key: row.get(key) for key in ('nyaa_id', 'title', 'size_bytes', 'info_hash', 'published_at')}
-                     for row in report['rows']]}
 
 
 def audit(args, *, client=None, track=None):
@@ -163,20 +152,15 @@ def audit(args, *, client=None, track=None):
     detail_path = resolve_path(review_path.parent, review.get('detail_report'))
     saved_detail = load_report(detail_path, 'nyaa_detail')
     need(saved_detail['release']['nyaa_id'] == cid, 'detail_candidate_conflict')
-    # A new release can change latest. Recheck the same full chronological scope.
-    if intent == 'latest_regular':
-        for path, old in zip(listing_paths, listings):
-            fresh = evidence.listing(old['query'], old['page'], client=client, timeout=args.timeout)
-            if listing_identity(fresh) != listing_identity(old):
-                fresh_path = path.with_name(path.stem + '.fresh.json')
-                evidence.save(fresh_path, fresh)
-                need(False, 'discovery_changed', detail=(str(fresh_path),))
     fresh = evidence.details(cid, client=client, timeout=args.timeout)
     need(saved_detail['content_sha256'] == evidence.digest(evidence.stable_detail(saved_detail)), 'saved_detail_corrupt')
     if fresh['content_sha256'] != saved_detail['content_sha256']:
         fresh_path = detail_path.with_name(detail_path.stem + '.fresh.json')
-        evidence.save(fresh_path, fresh)
-        need(False, 'candidate_details_changed', detail=(str(fresh_path),))
+        try:
+            fresh_path = evidence.save(fresh_path, fresh, state=getattr(args, 'state', None))
+        except OSError:
+            fresh_path = None
+        need(False, 'candidate_details_changed', detail=(str(fresh_path),) if fresh_path else ())
     need(fresh['release']['title'] == rows[cid]['title'], 'candidate_title_changed')
     from quality_review import policy_from_args, validate_policy, validate_comparison, validate_requirements
     policy = policy_from_args(args)

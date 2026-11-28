@@ -22,8 +22,7 @@ One distinctive release alias normally suffices; do not enumerate synonymous
 spellings by default. If independent aliases are needed for coverage, submit them together as repeated
 `--query "ALIAS ONE" --query "ALIAS TWO"`, rather than serial spelling trials.
 If identity and aliases are already known, supply them on the first call.
-Before that writing call, obtain host-approved access if `write_directory` is
-outside the writable workspace; do not deliberately incur a permission failure.
+Use the returned run path through every stage. Cache write failures fall back to system temporary storage.
 The script fetches the first two chronological pages **per supplied query** when
 available and creates an owned run. It never invents aliases or episode suffixes.
 Exact episode: `--intent specific_episode --episode N`;
@@ -167,7 +166,6 @@ use `close --run "RUN" --status latest_unresolved --reason "EVIDENCE-BASED REASO
 when complete evidence supports it). Failed requests stay incomplete.
 ## Standalone weekly searches
 
-Weekly scheduled searches carry their verified context from start through close as described in
-[scheduled-run.md](scheduled-run.md). A negative close returns an outstanding schedule plan until
-the host readback verifies it. For a manual or check-only latest search on an automation-owned
-track, use `close --interactive` to finish the interactive lookup.
+Add `--enqueue-qbittorrent` to search start for an authorized download so it can settle a pending hash before discovery. Omit it for link-only searches.
+
+Pass the verified task context at start. On a negative result close returns a retry decision for the same task. Save it, apply it and finish with `--schedule-applied`, or supply the actual schedule snapshot if the host result is uncertain. See [scheduled-run.md](scheduled-run.md). Use `close --interactive` for manual checks. Timed link-only searches can use the same retry window.

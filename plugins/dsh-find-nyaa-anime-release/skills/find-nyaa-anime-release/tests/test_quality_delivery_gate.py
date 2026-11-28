@@ -211,8 +211,11 @@ def test_smaller_release_can_win_from_detail_evidence(tmp_path):
         selected_quotes=['original grain preserved'],limitations='Based on release descriptions, not a playback test.',
         alternatives=[dict(detail_report=str(alt_path),relation='better',reason='Selected retains source grain.',quotes=['heavy denoising removed grain'])])
     write(path,review)
+    source.reset_mock()
+    source.get.side_effect = lambda cid, **kw: selected if cid == '123' else pytest.fail('Refetched alternative')
     _,report,_=package.audit(path,policy,client=source)
     assert report['candidate_id']=='123' and report['quality_comparison']['result']=='clear_advantage'
+    assert [call.args[0] for call in source.get.call_args_list] == ['123']
 
 
 @pytest.mark.parametrize('tier,sizes', [('browse',[0.8,1.8]), ('watch',[1.5,3.5]),

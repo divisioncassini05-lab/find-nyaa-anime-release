@@ -108,11 +108,8 @@ class Workflow:
         result = replace(result, tracking_snapshot=snapshot)
         try:
             actions = drain_outbox(self.repo, self.automation, result.track_id)
-            from evidence_artifacts import cleanup
             finalization = self.repo.finalize(result.track_id, apply=True)
-            housekeeping = cleanup(self.repo, expired=True)
-            return replace(result, post_commit={'actions': actions, 'finalization':finalization,
-                                               'expired_artifacts':housekeeping})
+            return replace(result, post_commit={'actions': actions, 'finalization':finalization})
         except Exception as exc:
             # The delivery pivot remains successful if the worker or its ACK fails.
             return replace(result, post_commit={'status':'outbox_pending', 'error':str(exc)})
@@ -126,6 +123,9 @@ class Workflow:
             show = load_metadata_snapshot(self.repo, tid)
             if request.title:
                 require(request.title.casefold() in {s.casefold() for s in [show['identity']['title'], *show['identity'].get('aliases', [])]}, 'review_work_conflict')
+            resumed = self._resume_pending(show)
+            if resumed:
+                return resumed
             reconcile_completion(self.repo, tid)
             show = load_metadata_snapshot(self.repo, tid)
             plan = plan_target(show)
@@ -134,9 +134,6 @@ class Workflow:
                 plan = TargetPlan(manifest.content["target_episode"], plan.phase, True)
             if not plan.deliverable:
                 return WorkflowResult(plan.phase, tid)
-            pending = [op for op in show['operations'].values() if not op.get('committed') and op.get('status') in {'prepared','recovering','accepted'}]
-            if pending:
-                return WorkflowResult('recovery_required', tid, pending[0]['operation_id'])
             selection = self.validator.validate(manifest, show, request.policy)
             if selection.release is None:
                 return WorkflowResult(selection.report['status'], tid, report=selection.report)
@@ -153,6 +150,49 @@ class Workflow:
             if saved.get('committed'):
                 return WorkflowResult('already_accepted', tid, opid, receipt=saved.get('receipt'))
             return self._execute(delivery, selection.report)
+
+    def _inspect_pending(self, show, op):
+        tid, opid = show['track_id'], op['operation_id']
+        require(op['identity_revision'] == show['identity_revision'], 'operation_identity_conflict')
+        accepted = op.get('receipt') or {}
+        if not accepted.get('accepted'):
+            delivery = DeliveryRequest(**op['request'])
+            try:
+                preflight_delivery_context(self.client)
+                evidence = self.client.inspect(op['info_hash'])
+                require(evidence.info_hash == op['info_hash'], 'inspection_hash_mismatch')
+                if not evidence.verified:
+                    return None
+                accepted = asdict(receipt(delivery, 'already_present', evidence))
+            except (ClientFailure, OSError) as exc:
+                failure = exc if isinstance(exc, ClientFailure) else ClientFailure('client_unavailable', retryable=True)
+                return WorkflowResult('recovery_failed', tid, opid, recovery=asdict(failure.recovery))
+        try:
+            commit_delivery(self.repo, tid, accepted)
+        except Exception:
+            return WorkflowResult('accepted_receipt_commit_failed', tid, opid, receipt=accepted)
+        if op.get('review_path'):
+            from evidence_artifacts import cleanup
+            try:
+                cleanup(self.repo, review=op['review_path'])
+            except (OSError, ValueError):
+                pass
+        return WorkflowResult('recovered', tid, opid, receipt=accepted)
+
+    def _resume_pending(self, show):
+        for op in show['operations'].values():
+            if op.get('committed'):
+                continue
+            result = self._inspect_pending(show, op)
+            if result:
+                return result
+            self.repo.command(show['track_id'], 'discard_pending_operation', operation_id=op['operation_id'])
+        return None
+
+    def resume_pending(self, track_id):
+        with self.repo.work_lock(track_id):
+            result = self._resume_pending(load_metadata_snapshot(self.repo, track_id))
+        return self._finish(result) if result else None
 
     def _execute(self, delivery, report=None):
         tid, opid = delivery.track_id, delivery.operation_id
@@ -178,14 +218,14 @@ class Workflow:
     def recover(self, operation_id, *, review=None, original_policy=None):
         result = self._recover(operation_id, review=review, original_policy=original_policy)
         result = self._finish(result)
-        if result.status in {'recovered','already_accepted','delivery_recorded'}:
+        if result.status in {'already_accepted','delivery_recorded'}:
             from evidence_artifacts import cleanup
             try:
                 op = self.repo.find(track_id=result.track_id)['operations'][operation_id]
                 if op.get('review_path'):
                     cleanup(self.repo, review=op['review_path'])
             except Exception:
-                pass  # expiry sweep retries housekeeping, acceptance stays durable
+                pass  # The client receipt remains valid if temporary files are in use.
         return result
 
     def _recover(self, operation_id, *, review=None, original_policy=None):
@@ -200,26 +240,11 @@ class Workflow:
                 return WorkflowResult('track_absent', tid, operation_id)
             op = show['operations'][operation_id]
             if op.get('committed'):
-                return WorkflowResult('already_accepted', tid, operation_id)
-            # Accepted ledger entries can finish with the client completely offline.
-            if op.get('receipt', {}).get('accepted') is True:
-                commit_delivery(self.repo, tid, op['receipt'])
-                return WorkflowResult('recovered', tid, operation_id, receipt=op['receipt'])
-            require(show['lifecycle']['phase'] not in {'blocked','completed'}, 'track_not_deliverable')
-            require(op['identity_revision'] == show['identity_revision'], 'operation_identity_conflict')
+                return WorkflowResult('already_accepted', tid, operation_id, receipt=op.get('receipt'))
+            result = self._inspect_pending(show, op)
+            if result:
+                return result
             delivery = DeliveryRequest(**op['request'])
-            delivery.validate()
-            try:
-                preflight_delivery_context(self.client)
-                evidence = self.client.inspect(op['info_hash'])
-                require(evidence.info_hash == op['info_hash'], 'inspection_hash_mismatch')
-                if evidence.verified:
-                    accepted = asdict(receipt(delivery, 'already_present', evidence))
-                    commit_delivery(self.repo, tid, accepted)
-                    return WorkflowResult('recovered', tid, operation_id, receipt=accepted)
-            except ClientFailure as exc:
-                self.repo.command(tid, 'record_failed_operation', operation_id=operation_id, recovery=asdict(exc.recovery))
-                return WorkflowResult('recovery_failed', tid, operation_id, recovery=asdict(exc.recovery))
             # Inspecting an accepted hash is read-only; a new add needs fresh validation.
             from dataclasses import replace
             from quality_review import recovery_policy, POLICY_FIELDS

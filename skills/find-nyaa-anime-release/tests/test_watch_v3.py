@@ -136,6 +136,26 @@ def test_crash_after_client_before_receipt_recovers_exact_hash(tmp_path):
     assert repo.find(track_id='t')['progress']['handled_episode']==13
 
 
+@pytest.mark.parametrize('inspection,expected', [('present','recovered'), ('absent','delivery_recorded'),
+                                                   ('offline','recovery_failed')])
+def test_authorized_delivery_reconciles_pending_automatically(tmp_path, inspection, expected):
+    repo = make_repo(tmp_path)
+    old = prepared(repo, episode=12, opid='old', info_hash='b'*40)
+    client = mock_client()
+    client.inspect.side_effect = (ClientFailure('client_unavailable') if inspection == 'offline'
+                                  else lambda h: AcceptanceEvidence(h, inspection == 'present'))
+    result = Workflow(repo, client, fake_validator()).deliver(Request('Demo', manifest(tmp_path), QualityPolicy()))
+    assert result.status == expected
+    client.inspect.assert_called_once_with(old.info_hash)
+    show = repo.find(track_id='t')
+    if inspection == 'absent':
+        assert 'old' not in show['operations'] and show['progress']['handled_episode'] == 13
+        client.submit.assert_called_once()
+    else:
+        assert 'old' in show['operations'] and show['progress']['handled_episode'] == (12 if inspection == 'present' else 0)
+        client.submit.assert_not_called()
+
+
 def test_completed_repeat_has_no_discovery_or_client(tmp_path):
     repo=make_repo(tmp_path); delivered(repo); repo.attach_completion('t',evidence())
     client=mock_client(); validator=fake_validator()

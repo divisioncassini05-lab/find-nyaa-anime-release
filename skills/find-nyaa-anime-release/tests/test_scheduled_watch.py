@@ -1,6 +1,5 @@
 """Offline schedule policy, read-back fault injection and template contracts."""
 import copy
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -14,7 +13,7 @@ RULE = 'RRULE:FREQ=WEEKLY;BYDAY=TH;BYHOUR=22;BYMINUTE=0'
 
 
 def context(**overrides):
-    value = dict(automation_id='test-anime', scope_hash=hashlib.sha256(PROMPT.encode()).hexdigest(),
+    value = dict(automation_id='test-anime',
                  timezone='Asia/Shanghai', regular_rrule=RULE, current_rrule=RULE,
                  now='2026-10-01T22:00:00+08:00', window_start='2026-10-01T22:00:00+08:00',
                  attempt=0, outcome='not_updated')
@@ -99,14 +98,6 @@ def test_terminal_and_recovery_precede_resource_retry(reason, action):
     assert result['action'] == action and result['next_retry_at'] is None
 
 
-def test_memory_write_failure_prevents_update():
-    plan = plan_retry(context()); tool = Mock()
-    with pytest.raises(ValueError, match='durable_intent_required'):
-        changes = prepare_update(plan, snapshot(), None, context()['now'])
-        tool(changes)
-    tool.assert_not_called()
-
-
 def test_timeout_after_update_readback_and_repeat_are_idempotent():
     plan = plan_retry(context()); saved = copy.deepcopy(plan); live = snapshot()
     tool = Mock()
@@ -128,13 +119,20 @@ def test_timeout_before_update_is_not_success():
 
 
 @pytest.mark.parametrize('field,value,error', [
-    ('id','other','automation_id_mismatch'),('prompt','changed','automation_scope_changed'),
+    ('id','other','automation_id_mismatch'),
     ('status','PAUSED','automation_not_active'),
     ('rrule','RRULE:FREQ=WEEKLY;BYDAY=WE;BYHOUR=12;BYMINUTE=0','automation_schedule_changed')])
 def test_human_changes_block_replay(field,value,error):
     plan = plan_retry(context()); live = snapshot(); live[field] = value
     with pytest.raises(ValueError, match=error):
         prepare_update(plan, live, plan, context()['now'])
+
+
+def test_schedule_readback_after_prompt_rewording_needs_no_prompt_digest():
+    plan = plan_retry(context())
+    live = snapshot()
+    live.update(prompt='Clarified instructions for the same track.', rrule=plan['desired_rrule'])
+    assert verify_application(plan, live, None)['next_retry_at'] == plan['next_retry_at']
 
 
 def test_late_update_requires_new_plan():

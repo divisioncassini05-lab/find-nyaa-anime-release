@@ -12,16 +12,10 @@ belong to the panel. Omit the standalone weekly task's scheduler context and
 receipt options even when using the wrapper's `--scheduled` flag.
 
 `search start` without a query is read-only, including optional Bangumi sync.
-Actual searches write evidence and panel history under the returned `write_directory`
-(normally outside the DSH profile workspace). Use DSH's **full-access session mode**
-for this workflow by default. In an already full-access session omit
-`sandbox_permissions`; it is an escalation request, not a session-mode setting.
-Follow the live terminal schema; any permitted escalation also needs its required
-`justification`. Reuse the active full-access authorization instead of asking for
-each directory. If the session is still restricted, ask the user once to switch
-the session to full access; a per-call request alone may still require manual
-approval. Skill text cannot enable a host mode or override a denial. Do not probe
-known-denied writes, change ACLs or silently change global permission defaults.
+Use the run path returned by the search. If the cache denies a write, the skill
+uses the system temporary directory. Panel history uses the plan's data directory.
+Start in the current session and request host-approved access only if an actual
+operation requires it.
 
 <!-- SHARED_SEARCH_FLOW -->
 
