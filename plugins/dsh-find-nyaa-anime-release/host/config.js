@@ -1,3 +1,4 @@
+import { preferences, savePreferences } from './workbench-settings.js';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -51,7 +52,7 @@ function publicConfig(bangumi, qbittorrent) {
 
 export async function readConfig({ file = statePath() } = {}) {
   const [bangumi, qbittorrent] = await Promise.all([readJson(bangumiConfigPath(file)), readJson(setupPath(file))]);
-  return publicConfig(bangumi, qbittorrent);
+  return { ...publicConfig(bangumi, qbittorrent), preferences: await preferences(file) };
 }
 
 async function verifyBangumi(token, signal, request) {
@@ -171,6 +172,7 @@ export function configHandler() {
     const combinedSignal = peer.signal ? (signal ? AbortSignal.any([signal, peer.signal]) : peer.signal) : signal;
     try {
       combinedSignal?.throwIfAborted();
+      if (endpoint === 'config/preferences') return { ok:true, value:await savePreferences(statePath(),payload) };
       if (endpoint === 'config/status') {
         if (payload && (typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length)) return requestError('invalid_request');
         return { ok: true, value: await readConfig() };

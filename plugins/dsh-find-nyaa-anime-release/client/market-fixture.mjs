@@ -16,6 +16,7 @@ export const marketShows = marketLibrary.slice(0, 3).map((r, i) => ({
 export const marketPlans = marketShows.map((r, i) => ({
   id: `market-plan-${i}`, revision: 1, trackId: r.id, bangumiSubjectId: r.bangumiSubjectId,
   title: r.title, season: r.season, mode: i === 2 ? 'season_batch' : 'latest_regular',
+  archived:i===2, taskKind:i===2?'instant':'ongoing',
   tier: i === 2 ? 'premium' : 'browse', requireZh: true, enqueue: true,
   syncedEpisode: [4, 2, 12][i], collectionType: i === 2 ? 2 : 3, collectionSync: 'synced',
   schedule: i === 2 ? {kind:'manual'} : {kind:'weekly', weekdays:[5], time:'22:00', timeZone:'Asia/Shanghai'},
@@ -30,3 +31,10 @@ export const marketPlans = marketShows.map((r, i) => ({
     completedDownloads:i===0?5:2,completedEpisodes:i===0?[1,2,3,4,5]:[1,2],
   },
 }));
+for(const p of marketPlans){
+  const x=p.evidence.latestPackage || p.evidence.latestFound;
+  Object.assign(x,{quality:'1080p',source:p.mode==='season_batch'?'Blu-ray':'WEB-DL',group:'DEMO',subtitle:'中文字幕已核验'});
+}
+marketPlans.push({id:'offline-movie',title:'夜航灯塔',mode:'movie',taskKind:'reservation',revision:1,evidence:{latestPackage:{infoHash:'d'.repeat(40),scope:'movie',title:'夜航灯塔',quality:'1080p',subtitle:'中文字幕已核验',size:'12 GiB',group:'DEMO',source:'Blu-ray',canDownload:true},download:{status:'completed'}}});
+const variants=['10','16'].map((size,i)=>({infoHash:String(i+6).repeat(40),title:'潮间短篇',scope:'season',regularEpisodes:8,size:size+' GiB',source:i?'Blu-ray':'WEB-DL',quality:'1080p',group:'DEMO '+(i+1),subtitle:'中文字幕已核验',canDownload:true}));
+marketPlans.push({id:'offline-batch',title:'潮间短篇',mode:'season_batch',taskKind:'instant',revision:1,evidence:{latestPackage:variants[0],candidates:variants,download:{status:'not_submitted'}}});

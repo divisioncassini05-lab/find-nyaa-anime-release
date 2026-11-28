@@ -1,61 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { primaryAction, filterRecords, defaultView, hasCompletedDownloads, planStatus, needsAttention } from '../client/library.mjs';
+import {card} from '../client/workbench.mjs';
+import {marketPlans} from '../client/market-fixture.mjs';
 
-const record = {id:'a',title:'Atlas',managed:true,phase:'airing',watchedCount:1,bangumiStatus:3,
-  plan:{mode:'next_tracked',evidence:{latestFound:{episode:5},completedDownloads:1,completedEpisodes:[1]}}};
-
-test('whole season is completed on verified find, while download is independently pending',()=>{
-  const season={...record,plan:{mode:'season_batch',evidence:{foundPackage:true,latestPackage:{scope:'season'},completedDownloads:0}}};
-  assert.equal(planStatus(season),'completed');
-  assert.equal(hasCompletedDownloads(season),false);
-  assert.equal(filterRecords([season],'plans',{...defaultView(),status:'completed'}).length,1);
-  assert.equal(filterRecords([season],'plans',{...defaultView(),status:'airing'}).length,0);
-  assert.equal(planStatus({...season,plan:{mode:'season_batch',evidence:{}}}),'package_pending');
+test('a complete season release is not a completed download or a completed plan',()=>{
+  const plan=marketPlans.find(p=>p.id==='offline-batch'), r={plan};
+  assert.equal(card(r).label,'待选版');
+  const alternate=plan.evidence.candidates[1];
+  assert.equal(card(r,alternate.infoHash).item.size,'16 GiB');
+  const started={...plan,selectedHash:alternate.infoHash,evidence:{...plan.evidence,download:{status:'downloading'}}};
+  assert.equal(card({plan:started}).group,'active');
+  assert.equal(card({plan:started},plan.evidence.candidates[0].infoHash).command,'download');
+  assert.equal(card({plan:{...plan,laterHash:alternate.infoHash,selectedHash:alternate.infoHash}}).group,'active');
+});
+test('automatic delivery chooses the received variant, not the last audited find',()=>{
+  const p=marketPlans.find(p=>p.id==='offline-batch');
+  const candidates=p.evidence.candidates.map((x,i)=>({...x,download:{status:i?'downloading':'not_submitted'}}));
+  const c=card({plan:{...p,evidence:{...p.evidence,candidates}}});
+  assert.equal(c.item.infoHash,candidates[1].infoHash);
+  assert.equal(c.group,'active');
 });
 
-test('sync is based on found, not handled, download or broadcast next episode',()=>{
-  assert.equal(primaryAction({...record,handled:0,target:99}).disabled,false);
-  assert.equal(primaryAction(record).label,'同步至第 5 集');
-  assert.equal(primaryAction({...record,plan:{...record.plan,syncedEpisode:5}}).disabled,true);
-  assert.equal(primaryAction({...record,plan:{...record.plan,evidence:{latestFound:{episode:6}}},watchedCount:5}).disabled,false);
-  assert.equal(primaryAction({...record,plan:{mode:'next_tracked'}}).disabled,true);
+test('finished reservations are ready tonight; collected copies can be filed without a cloud write',()=>{
+  const plan=marketPlans.find(p=>p.id==='offline-movie');
+  assert.equal(card({plan}).group,'tonight');
+  assert.equal(card({plan:{...plan,taskKind:'instant'},bangumiStatus:2}).command,'archive');
 });
-test('finale remains one Sync action until watched; catchup has Mark watched',()=>{
-  const finale={...record,watchedCount:12,plan:{mode:'next_tracked',evidence:{latestFound:{episode:12,finalEpisode:12}}}};
-  assert.equal(primaryAction(finale).label,'同步至第 12 集'); assert.equal(primaryAction(finale).disabled,false);
-  assert.equal(primaryAction({...finale,plan:{...finale.plan,collectionType:2,collectionSync:'synced',collectionProgress:'synced',syncedEpisode:12}}).disabled,true);
-  assert.equal(primaryAction({...record,plan:{mode:'season_batch'}}).label,'标记看过');
-  assert.equal(primaryAction({...record,bangumiStatus:2,plan:{mode:'movie'}}).label,'补全分集进度');
-});
-test('watched collection and aggregate count cannot hide missing episode sync',()=>{
-  for(const watchedCount of [0,12]) {
-    const r={...record,bangumiStatus:2,watchedCount,plan:{mode:'latest_regular',evidence:{latestFound:{episode:12}}}};
-    assert.equal(primaryAction(r).disabled,false);
-    assert.equal(primaryAction(r).label,'同步至第 12 集');
-    const done={...r,plan:{...r.plan,collectionType:2,collectionSync:'synced',collectionProgress:'synced',syncedEpisode:12,paused:true}};
-    assert.equal(primaryAction(done).disabled,true);
-    assert.equal(primaryAction(done).label,'已同步至第 12 集');
-    assert.equal(planStatus(done),'completed');
-    assert.equal(filterRecords([done],'plans',{...defaultView(),status:'airing'}).length,0);
-    assert.equal(filterRecords([done],'plans',{...defaultView(),status:'completed'}).length,1);
-    assert.equal(needsAttention({...done,phase:'finale_pending_evidence',plan:{...done.plan,evidence:{...done.plan.evidence,download:{status:'completed'}}}}),false);
-    assert.equal(primaryAction({...done,plan:{...done.plan,collectionProgress:'not_requested'}}).disabled,false);
+test('watched, held or dropped local actions stay in archive regardless of cloud progress',()=>{
+  for(const collectionType of [2,4,5])for(const collectionSync of ['partial','pending','synced']){
+    const c=card({plan:{id:'plan',collectionAction:'collection',collectionType,collectionSync}});
+    assert.deepEqual([c.group,c.command],['archive',null]);
   }
-});
-test('partial progress on watched stays a progress retry, not whole-work completion',()=>{
-  const action=primaryAction({...record,bangumiStatus:2,plan:{...record.plan,collectionType:2,collectionAction:'sync',collectionSync:'partial',collectionEpisode:5}});
-  assert.equal(action.disabled,false);assert.equal(action.kind,'sync');assert.equal(action.label,'重试同步');
-});
-test('completed download history survives watched, held, dropped and coexists with active tracking',()=>{
-  const completed={...defaultView(),status:'completed'};
-  assert.equal(filterRecords([record],'plans',completed).length,1);
-  assert.equal(filterRecords([record],'plans',{...defaultView(),status:'airing'}).length,1);
-  for(const collectionType of [2,4,5]) {
-    const stopped={...record,plan:{...record.plan,paused:true,collectionType,collectionSync:'synced'}};
-    assert.equal(hasCompletedDownloads(stopped),true);
-    assert.equal(filterRecords([stopped],'plans',completed).length,1);
-    assert.equal(filterRecords([stopped],'plans',{...defaultView(),status:'airing'}).length,0);
-  }
-  assert.equal(filterRecords([{...record,phase:'completed',plan:{mode:'next_tracked'}}],'plans',completed).length,0);
 });

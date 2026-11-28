@@ -1,15 +1,16 @@
+import {card,sections,cloudLink} from './workbench.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownAZ, ArrowUpAZ, CalendarDays, ChevronRight, ExternalLink, Film, Filter, ListVideo, Plus, RefreshCw, Search, Settings, SlidersHorizontal, X, CircleHelp, Check, Clock3, Link2, Download, Inbox, Library, CircleAlert, CircleCheck, Radio, Star } from 'lucide-react';
-import { defaultView, filterRecords, typeName, needsAttention, workSubtitle, planStatus, hasCompletedDownloads } from './library.mjs';
+import { defaultView, filterRecords, workSubtitle } from './library.mjs';
 import { Cover } from './Cover.jsx';
-import { Modal, PlanForm, ScheduleForm, RequirementsForm, BangumiForm, QbForm } from './Dialogs.jsx';
+import { Modal, DefaultsForm, PlanForm, ScheduleForm, RequirementsForm, BangumiForm, QbForm } from './Dialogs.jsx';
 import { InboxRecord } from './InboxRecord.jsx';
 import { OceanScene, useOceanMotion } from './OceanScene.jsx';
 import { TelevisionIcon } from './TelevisionIcon.jsx';
 import { CurrentRibbon } from './CurrentRibbon.jsx';
 import { WhaleCheckStatus } from './whale-check-status.mjs';
 import { observePanelActivity } from './panel-activity.mjs';
-import { syncLabel, progressPercent, nextCheckLabel, planFacts, collectionResultMessage } from './presentation.mjs';
+import { progressPercent } from './presentation.mjs';
 import { hasSchedule, scheduleLabel } from '../host/schedule.js';
 
 const collectionText = { 1: '想看', 2: '看过', 3: '在看', 4: '搁置', 5: '抛弃' };
@@ -30,7 +31,7 @@ const errors = { panel_transport_unavailable: '插件后台未连通，请重新
   schedule_ownership_conflict: '任务归属不一致，未修改宿主任务', schedule_execution_pending: '查找已排队或正在运行，请稍后刷新', qb_auth_failed: 'qBittorrent 用户名或密码验证失败', invalid_qb_url: 'Web API 地址无效', qb_network_unavailable: '无法连接 qBittorrent', plan_operation_failed: '计划操作未完成，请刷新核对后再试' };
 const networkMessages = { bangumi_timeout: 'Bangumi 请求超时，请检查网络或代理后重试', bangumi_dns_failed: '无法解析 Bangumi 地址，请检查 DNS 或代理', bangumi_tls_failed: 'Bangumi 证书验证失败，请检查系统时间或代理证书', bangumi_connection_reset: 'Bangumi 连接被重置，请检查系统代理后重试', bangumi_proxy_refused: '网络连接被拒绝，请确认本机代理正在运行', bangumi_proxy_unsupported: '当前代理协议不受支持，请使用 HTTP 或 HTTPS 代理' };
 const message = (error) => error?.message === 'plan_paused' ? '计划已停止，请先重新启用计划' : networkMessages[error?.message] || errors[error?.message] || '操作未完成，请稍后重试';
-Object.assign(errors, { resource_review_required: '原资源的核验条件已变化，需要重新核验；未提交下载', download_failed: '下载提交尚未确认，请刷新后重试；不会重新搜索资源', python_unavailable: '未找到可用的 Python，无法执行下载' });
+Object.assign(errors, { resource_review_required: '需要重新核验版本', download_failed: '提交失败，请重试', python_unavailable: '未找到可用的 Python，无法执行下载' });
 
 export function mergeRecords(shows, items, planData) {
   const deleted = new Set(planData?.deletedTrackIds || []);
@@ -54,7 +55,6 @@ export function mergeRecords(shows, items, planData) {
 }
 function IconButton({ label, onClick, children, disabled }) { return <button className="anime-icon" title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>; }
 function Record({ record: r, expanded, toggle, action, busy, tab }) {
-  if (tab === 'plans') return <InboxRecord record={r} expanded={expanded} toggle={toggle} action={action} busy={busy}/>;
   const percent = progressPercent(r.watchedCount, r.total);
   return <article className={`anime-record ${expanded ? 'is-selected' : ''}`}>
     <div className="anime-row" role="button" tabIndex={0} aria-expanded={expanded} onClick={toggle} onKeyDown={(e) => { if (['Enter', ' '].includes(e.key)) { e.preventDefault(); toggle(); } }}>
@@ -90,7 +90,8 @@ export function Panel({ loadSnapshot, loadBangumi, loadMetadata, loadConfig, loa
   const [whaleCheck, setWhaleCheck] = useState({checking:false, result:null, sequence:0});
   useEffect(() => { setWhaleCheck(checkObserver.current.update(plans.plans || [])); }, [plans]);
   useEffect(() => setOperationError(''), [modal?.kind]);
-  const [views, setViews] = useState(() => { try { const s = JSON.parse(localStorage.getItem('anime-panel-views') || '{}'); if (s.plans && !['all', 'airing', 'blocked', 'completed'].includes(s.plans.status)) s.plans.status = 'all'; return { plans: { ...defaultView(), ...s.plans, sort: s.plans?.inboxVersion === 1 ? s.plans.sort : 'inbox', inboxVersion: 1 }, bangumi: { ...defaultView(), ...s.bangumi } }; } catch { return { plans: { ...defaultView(), sort: 'inbox', inboxVersion: 1 }, bangumi: defaultView() }; } });
+  const [views,setViews]=useState(()=>{let v={};try{v=JSON.parse(localStorage.getItem('anime-panel-views')||'{}')}catch{} return {plans:{...defaultView(),query:v.plans?.query || '',sort:'inbox'},bangumi:{...defaultView(),...v.bangumi}};});
+  const [noticeLink,setNoticeLink]=useState(null);
   useEffect(() => { try { localStorage.setItem('anime-panel-views', JSON.stringify(views)); } catch { /* Host storage is optional. */ } }, [views]);
   useEffect(() => {
     const controller = new AbortController(); let active = true;
@@ -152,13 +153,16 @@ export function Panel({ loadSnapshot, loadBangumi, loadMetadata, loadConfig, loa
   const showFilters = filterPanels[tab];
   const visible = useMemo(() => filterRecords(records, tab, view), [records, tab, view]);
   const local = records.filter((r) => r.managed); const remote = records.filter((r) => r.inLibrary);
+  const connected=config?.bangumi?.connected;
+  const cloudPending=connected && config?.preferences?.syncMode!=='read' ? local.filter(r=>r.plan?.collectionSync==='pending' && /network|timeout|dns|tls|reset|proxy|http_(401|403|429|5\d\d)|token/.test(r.plan.collectionError || '') || (config.preferences?.syncMode==='delivery' && r.plan?.evidence?.deliveryCloud?.pending && !(Date.parse(r.plan.collectionRequestedAt)>Date.parse(r.plan.evidence.deliveryCloud.at)))) : [];
+  useEffect(()=>{if(config && !connected && tab==='bangumi')setTab('plans');},[config,connected,tab]);
   const years = [...new Set(remote.map((r) => String(r.date || '').slice(0, 4)).filter((v) => /^\d{4}$/u.test(v)))].sort().reverse();
   const hasFilters = Object.entries(defaultView()).some(([key, v]) => !['sort', 'direction'].includes(key) && view[key] !== v);
   const clear = () => setViews((old) => ({ ...old, [tab]: { ...defaultView(), sort: view.sort, direction: view.direction, ...(tab === 'plans' ? { inboxVersion: 1 } : {}) } }));
   const reload = (remote) => setRefresh((v) => ({ sequence: v.sequence + 1, remote }));
   const refreshAll = () => reload(true);
   async function call(endpoint, payload, success, close = true) {
-    setBusy(true); setNotice(''); setOperationError('');
+    setBusy(true); setNotice('');setNoticeLink(null); setOperationError('');
     try {
       if (!saveConfig) throw new Error('forbidden');
       const result = await saveConfig(endpoint, payload);
@@ -174,16 +178,21 @@ export function Panel({ loadSnapshot, loadBangumi, loadMetadata, loadConfig, loa
     catch (error) { setNotice(message(error)); setOperationError(message(error)); if (endpoint.startsWith('plans/')) reload(false); throw error; } finally { setBusy(false); }
   }
   const safely = (promise) => promise.catch(() => {});
-  const syncMessage = collectionResultMessage;
-  const execute = (kind, r, infoHash) => { const p = r.plan; const payload = { id: p.id, revision: p.revision, ...(['pause', 'schedulePause'].includes(kind) ? { paused: kind === 'pause' ? !p.paused : p.scheduleActive } : {}), ...(kind === 'download' ? { infoHash: infoHash || (p.evidence.latestPackage || p.evidence.latestFound).infoHash } : {}) }; safely(call(`plans/${kind}`, payload, kind === 'sync' ? syncMessage : kind === 'download' ? (result) => ({ download_submitted: '已核验并提交原资源，等待下载完成', download_pending: '下载提交尚未确认，可重试提交，不会重新找番', resource_review_required: '原资源核验条件已变化，请重新核验；未提交下载' })[result.status] : kind === 'check' ? '本次查找已排队，原有定时安排不变' : '计划已更新')); };
-  const action = (kind, r, collectionType) => {
-    if (kind === 'collection') safely(call('plans/collection', { id: r.plan.id, revision: r.plan.revision, collectionType }, collectionResultMessage));
-    else if (['edit', 'schedule', 'requirements'].includes(kind)) setModal({ kind, row: r });
-    else if (kind === 'delete') setModal({ kind: 'confirm', action: kind, row: r });
-    else if (!r.plan) setModal({ kind: 'edit', row: r });
-    else execute(kind, r, kind === 'download' ? collectionType : undefined);
+  const execute=(kind,r)=>safely(call('plans/'+kind,{id:r.plan.id,revision:r.plan.revision},kind==='delete'?'已删除':'已保存'));
+  const action=(kind,r,value)=>{
+    if(!r.plan || kind==='edit'){setModal({kind:'edit',row:r});return;}
+    if(kind==='delete'){setModal({kind:'confirm',action:kind,row:r});return;}
+    const p=r.plan, payload={id:p.id,revision:p.revision};
+    if(kind==='copy'){if(!/^[a-f0-9]{40}$/.test(value))return false; if(!navigator.clipboard){setNotice('未能复制磁力');return false;} return navigator.clipboard.writeText('magnet:?xt=urn:btih:'+value).then(()=>{setNotice('磁力已复制');setNoticeLink(null);return true;},()=>{setNotice('未能复制磁力');return false;});}
+    if(['seen','download','later'].includes(kind))payload.infoHash=value;
+    if(kind==='follow')payload.episode=value;
+    if(kind==='collection'||kind==='watched')payload.collectionType=kind==='watched'?2:value;
+    const op=kind==='seen'?'sync':kind==='watched'?'collection':kind;
+    const link=connected && cloudLink(r,card(r,value).item);
+    safely(call('plans/'+op,payload,res=>({download_pending:'下载器未连接',resource_review_required:'请重新核验版本',download_submitted:'已提交下载'})[res.status] || ({check:'已开始查找',archive:'已归档',watched:'已标为看过',sync:'已打卡',later:'已转待看',folder:'已打开目录'})[kind==='seen'?'sync':kind] || '已保存').then(()=>{if(['archive','seen','watched'].includes(kind))setNoticeLink(link);}));
   };
-  const statusOptions = tab === 'plans' ? [['all', '全部'], ['airing', '追番中'], ['blocked', '待处理'], ['completed', '已完成']] : [['all', '全部'], ...[3, 1, 2, 4, 5].map((n) => [collectionText[n], collectionText[n]])];
+  const statusOptions=[['all','全部'],...[3,1,2,4,5].map(n=>[collectionText[n],collectionText[n]])];
+  const groups=Object.keys(sections).map(key=>[key,visible.filter(r=>card(r).group===key)]);
   const options = (key, label, choices) => <label key={key}>{label}<select value={view[key]} onChange={(e) => setField(key, e.target.value)}>{choices.map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select></label>;
   const close = () => { if (!busy) setModal(null); };
   const sourceError = tab === 'plans' ? errorsBySource.local || errorsBySource.plans : errorsBySource.bangumi;
@@ -193,33 +202,36 @@ export function Panel({ loadSnapshot, loadBangumi, loadMetadata, loadConfig, loa
     <div className="anime-scroll"><div className="anime-content">
     <header className="anime-heading"><div className="anime-brand"><span className="anime-mark"><TelevisionIcon size={46}/></span><div><h1>dsh-find-anime</h1><div className="anime-eyebrow">NYAA / DSH</div></div></div><div className="anime-heading-actions"><IconButton label="刷新番单" disabled={loading} onClick={refreshAll}><RefreshCw className={loading ? 'anime-spin' : ''} size={18}/></IconButton><IconButton label="插件设置" onClick={() => setModal({ kind: 'settings' })}><Settings size={18}/></IconButton><IconButton label="使用说明" onClick={() => setModal({ kind: 'help' })}><CircleHelp size={18}/></IconButton></div></header>
     <CurrentRibbon enabled={motion.enabled} reduced={motion.reduced} check={whaleCheck}/>
-    <div className="anime-metrics">{[['正在追踪', local.filter((r) => !r.plan?.paused && !['completed', 'package_pending', 'watched', 'on_hold', 'dropped', 'wish'].includes(planStatus(r))).length, Radio], ['等待更新', local.filter((r) => r.waiting && !r.plan?.paused).length, Clock3], ['待处理', local.filter(needsAttention).length, CircleAlert], ['最近成功', local.filter(recentlySucceeded).length, CircleCheck], ['Bangumi 待同步', local.reduce((n, r) => n + (r.syncPending || 0) + (['pending', 'partial'].includes(r.plan?.collectionSync) ? 1 : 0), 0), RefreshCw]].map(([label, count, Icon], i) => <span key={label} className={`anime-metric-${i}`}><span><Icon size={14} aria-hidden="true"/>{label}</span><strong>{loading ? '—' : count}</strong></span>)}</div>
-    <nav className="anime-tabs" role="tablist" aria-label="追番视图">{[['plans', '追番收件箱', local.length, Inbox], ['bangumi', 'Bangumi 番单', remote.length, Library]].map(([key, label, count, Icon]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setSelected(null); }}><Icon size={18} aria-hidden="true"/>{label} <small>{count}</small></button>)}</nav>
+    <nav className="anime-tabs" role="tablist" aria-label="追番视图">{[['plans', '追番收件箱', local.length, Inbox], ['bangumi', 'Bangumi 番单', remote.length, Library]].filter(([k])=>k==='plans'||connected).map(([key, label, count, Icon]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setSelected(null); }}><Icon size={18} aria-hidden="true"/>{label} <small>{count}</small></button>)}</nav>
     <section className="anime-library"><div className="anime-section-heading"><h2>{tab === 'plans' ? '资源与进度' : 'Bangumi 番单'} <small>{visible.length} 部</small></h2><div className="anime-toolbar-actions"><button className="anime-icon" aria-label="筛选与排序" title="筛选与排序" aria-expanded={showFilters} onClick={() => setFilterPanels((v) => ({ ...v, [tab]: !v[tab] }))}><Filter size={18}/></button><button className="anime-primary" onClick={() => setModal({ kind: 'edit' })}><Plus size={16}/>添加追番</button></div></div>
-      <div className="anime-filters"><div className="anime-status-tabs" role="tablist" aria-label="记录状态">{statusOptions.map(([key, label]) => <button key={key} role="tab" aria-selected={view.status === key} onClick={() => setField('status', key)}>{label}</button>)}</div><label className="anime-filter-input"><Search size={16}/><input aria-label="搜索番单" placeholder="搜索名称、别名或标签" value={view.query} onChange={(e) => setField('query', e.target.value)}/></label></div>
+      <div className="anime-filters">{tab==='bangumi' && <div className="anime-status-tabs" role="tablist" aria-label="记录状态">{statusOptions.map(([key, label]) => <button key={key} role="tab" aria-selected={view.status === key} onClick={() => setField('status', key)}>{label}</button>)}</div>}<label className="anime-filter-input"><Search size={16}/><input aria-label="搜索番单" placeholder="搜索名称、别名或标签" value={view.query} onChange={(e) => setField('query', e.target.value)}/></label></div>
       {showFilters && <div className="anime-filter-row anime-filter-fields">{options('type', '类型', [['all', '全部类型'], ...['TV', '剧场版', 'OVA', 'ONA', '短篇', '音乐', '其他'].map((v) => [v, v])])}{tab === 'bangumi' && <>{options('management', '管理状态', [['all', '全部'], ['managed', '已由 DSH 管理'], ['unmanaged', '仅 Bangumi 记录']])}{options('unwatched', '未看集数', [['all', '全部'], ['yes', '有未看集数'], ['no', '无已知未看集数']])}{options('rated', '评分', [['all', '全部'], ['yes', '有评分'], ['no', '无评分']])}{options('annotated', '短评或标签', [['all', '全部'], ['yes', '有'], ['no', '无']])}{options('year', '年份', [['all', '全部年份'], ...years.map((v) => [v, v])])}{options('quarter', '季度', [['all', '全部季度'], ['1', '冬季'], ['2', '春季'], ['3', '夏季'], ['4', '秋季']])}</>}</div>}
       {hasFilters && <button className="anime-clear" onClick={clear}><X size={14}/>清除筛选</button>}
       {showFilters && <div className="anime-filter-row anime-sort-row">{options('sort', '排序', [...(tab === 'plans' ? [['inbox', '待处理与新结果优先']] : []), ['collectionDate', '收藏日期'], ['updatedAt', '最近状态更新'], ['rating', '评分'], ['title', '名称'], ['watchedCount', '已看集数'], ['total', '总集数']])}<IconButton label={view.direction === 'desc' ? '降序，点击切换升序' : '升序，点击切换降序'} onClick={() => setField('direction', view.direction === 'desc' ? 'asc' : 'desc')}>{view.direction === 'desc' ? <ArrowDownAZ size={16}/> : <ArrowUpAZ size={16}/>}</IconButton></div>}
       {sourceError && <div className="anime-warning" role="alert">{sourceError}<button onClick={refreshAll}>重试</button></div>}
-      {metadataLoading && <p role="status">正在补全作品类型与首播资料…</p>}
-      {currentLoading && !visible.length ? <div className="anime-empty" role="status">正在读取记录…</div> : visible.length ? <div className="anime-rows"><div className={`anime-table-heading ${tab === 'plans' ? 'anime-inbox-heading' : ''}`} aria-hidden="true">{(tab === 'plans' ? ['作品', '找到的资源', '下载', 'Bangumi', '同步'] : ['作品', '已看集数', '评分', 'Bangumi 状态', '收藏日期', 'DSH 管理']).map((label) => <span key={label}>{label}</span>)}</div>{visible.map((r) => <Record key={r.id} tab={tab} record={r} busy={busy} expanded={selected === r.id} toggle={() => setSelected(selected === r.id ? null : r.id)} action={action}/>)}</div> : <div className="anime-empty"><ListVideo size={30}/><h3>{hasFilters ? '没有匹配的记录' : tab === 'plans' ? '还没有 DSH 追番计划' : '暂无 Bangumi 番单'}</h3><div className="anime-empty-actions">{hasFilters ? <button onClick={clear}>清除筛选</button> : <><button onClick={() => { setTab('bangumi'); setViews((old) => ({ ...old, bangumi: { ...defaultView(), status: '在看' } })); }}>从 Bangumi 在看中选择</button><button onClick={() => setModal({ kind: 'bangumi' })}>连接 Bangumi</button><button onClick={() => setModal({ kind: 'qb' })}>配置 qBittorrent</button></>}</div></div>}
+      {tab==='bangumi' && metadataLoading && <p role="status">正在补全作品类型与首播资料…</p>}
+      {currentLoading && !visible.length ? <div className="anime-empty" role="status">正在读取记录…</div> : tab==='plans' ? <>{groups.map(([key,rows])=>{
+        const entries=rows.map(r=><InboxRecord key={r.id} record={r} config={config} action={action} busy={busy}/>);
+        return key==='archive'?<details key={key} className="wb-section"><summary>{sections[key]} · {rows.length}</summary>{entries}</details>:<section className="wb-section" key={key}><h3>{sections[key]} <small>{rows.length}</small></h3>{entries.length?entries:<p>{key==='tonight'?'暂时没有新消息':visible.length?'暂无安排':'还没有追番安排'}</p>}</section>;
+      })}</> : visible.length ? <div className="anime-rows"><div className="anime-table-heading">{['作品','已看集数','评分','Bangumi 状态','收藏日期','DSH 管理'].map(label=><span key={label}>{label}</span>)}</div>{visible.map(r=><Record key={r.id} record={r} busy={busy} expanded={selected===r.id} toggle={()=>setSelected(selected===r.id?null:r.id)} action={action}/>)}</div>:<p>没有匹配的记录</p>}
     </section>
-    <footer className="anime-footer"><span>{!errorsBySource.local && !loading && <i className="anime-dot"/>}{errorsBySource.local ? '本地记录读取失败' : loading ? '正在读取记录' : 'DSH 本地记录'}</span><span>Bangumi {libraryLoading ? '正在读取番单' : errorsBySource.bangumi || errorsBySource.config ? (library.checked_at ? `缓存 ${date(library.checked_at)} · 刷新未完成` : '暂无法核验连接') : library.checked_at ? `最近读取 ${date(library.checked_at)}` : config?.bangumi?.connected ? '账号已配置' : '未连接'}</span></footer>
-    {notice && <div className="anime-notice" role="status"><span>{notice}</span><IconButton label="关闭提示" onClick={() => setNotice('')}><X size={14}/></IconButton></div>}
+    <footer className="anime-footer"><span>DSH 本地记录</span>{cloudPending.length>0 && <button onClick={()=>safely(Promise.all(cloudPending.map(r=>saveConfig('plans/retry',{id:r.plan.id}))).then(()=>reload(false)))}>{cloudPending.length} 条 Bangumi 进度待同步 · 重试</button>}</footer>
+    {notice && <div className="anime-notice" role="status"><span>{notice}</span>{noticeLink && <a href={noticeLink} target="_blank" rel="noreferrer">去 Bangumi ↗</a>}<IconButton label="关闭提示" onClick={() => setNotice('')}><X size={14}/></IconButton></div>}
     </div></div>
     {modal?.kind === 'settings' && <Modal title="插件设置" onClose={close}>
       <div className="anime-settings-list">
         <button className="anime-settings-entry" aria-label="连接 Bangumi" onClick={() => setModal({ kind: 'bangumi' })}><Link2 size={20}/><span><strong>Bangumi</strong><small>{loading ? '正在读取' : errorsBySource.config ? '状态未知' : config?.bangumi?.connected ? '账号已配置' : '未连接'}</small></span><ChevronRight size={17}/></button>
         <button className="anime-settings-entry" aria-label="配置 qBittorrent" onClick={() => setModal({ kind: 'qb' })}><Download size={20}/><span><strong>qBittorrent</strong><small>{loading ? '正在读取' : errorsBySource.config ? '状态未知' : config?.qbittorrent?.configured ? '已配置' : '未配置'}</small></span><ChevronRight size={17}/></button>
-        <label className="anime-settings-motion"><span>背景动态{motion.reduced && <small>系统要求减少动态，当前静止</small>}</span><input type="checkbox" role="switch" aria-label="背景动态" checked={motion.enabled} onChange={motion.toggle}/></label>
+        <button onClick={()=>setModal({kind:'defaults'})}>下载与打卡</button><label className="anime-settings-motion"><span>背景动态{motion.reduced && <small>系统要求减少动态，当前静止</small>}</span><input type="checkbox" role="switch" aria-label="背景动态" checked={motion.enabled} onChange={motion.toggle}/></label>
       </div>
     </Modal>}
-    {modal?.kind === 'edit' && <PlanForm record={modal.row} busy={busy} error={operationError} defaultEnqueue={config?.qbittorrent?.auto_submit} onClose={close} onSave={(v) => safely(call('plans/save', v, (result) => result.status === 'queued' ? '补番任务已排队，尚不代表找到或下载成功' : result.status === 'saved_not_queued' ? '计划已保留，但任务未成功排队；请稍后在条目中开始查找' : '计划已保存，尚未自动下载'))}/>}
-    {modal?.kind === 'schedule' && <ScheduleForm record={modal.row} busy={busy} error={operationError} onClose={close} onSave={(v) => safely(call('plans/schedule', v, '运行时间已保存，资源要求不变'))}/>}
-    {modal?.kind === 'requirements' && <RequirementsForm record={modal.row} busy={busy} error={operationError} onClose={close} onSave={(v) => safely(call('plans/requirements', v, '资源要求已保存，运行时间不变'))}/>}
-    {modal?.kind === 'bangumi' && <BangumiForm error={operationError || errorsBySource.config || errorsBySource.bangumi} config={config?.bangumi} checkedAt={library.checked_at} libraryStatus={library.status} count={library.items?.length || 0} loading={libraryLoading} busy={busy} onClose={close} onConnect={(token) => safely(call('config/bangumi/connect', { token }, '账号验证成功，正在读取番单', false))} onRefresh={refreshAll} onDisconnect={() => safely(call('config/bangumi/disconnect', {}, '已断开 Bangumi，本地计划保留', false))}/>}
-    {modal?.kind === 'qb' && <QbForm error={operationError || errorsBySource.config} config={config?.qbittorrent} busy={busy} onClose={close} onSave={(v) => safely(call('config/qbittorrent/save', v, 'qBittorrent 配置已保存'))} onTest={(v) => call('config/qbittorrent/test', v, '连接测试完成，未提交下载', false)}/>}
+    {modal?.kind==='defaults' && <DefaultsForm current={config?.preferences} autoSubmit={config?.qbittorrent?.auto_submit || false} onSave={v=>safely(call('config/preferences',v,'已保存'))} busy={busy} onClose={close}/>}
+    {modal?.kind === 'edit' && <PlanForm defaults={config?.preferences} record={modal.row} busy={busy} error={operationError} defaultEnqueue={config?.preferences?.autoSubmit ?? config?.qbittorrent?.auto_submit} onClose={close} onSave={(v) => safely(call('plans/save', v, (result) => result.status === 'queued' ? '已开始查找' : result.status === 'saved_not_queued' ? '已保存，未开始查找' : '已保存'))}/>}
+    {modal?.kind === 'schedule' && <ScheduleForm record={modal.row} busy={busy} error={operationError} onClose={close} onSave={(v) => safely(call('plans/schedule', v, '已保存时间'))}/>}
+    {modal?.kind === 'requirements' && <RequirementsForm record={modal.row} busy={busy} error={operationError} onClose={close} onSave={(v) => safely(call('plans/requirements', v, '已保存要求'))}/>}
+    {modal?.kind === 'bangumi' && <BangumiForm error={operationError || errorsBySource.config || errorsBySource.bangumi} config={config?.bangumi} checkedAt={library.checked_at} libraryStatus={library.status} count={library.items?.length || 0} loading={libraryLoading} busy={busy} onClose={close} onConnect={(token) => safely(call('config/bangumi/connect', { token }, '已连接', false))} onRefresh={refreshAll} onDisconnect={() => safely(call('config/bangumi/disconnect', {}, '已断开', false))}/>}
+    {modal?.kind === 'qb' && <QbForm error={operationError || errorsBySource.config} config={config?.qbittorrent} busy={busy} onClose={close} onSave={(v) => safely(call('config/qbittorrent/save', v, 'qBittorrent 配置已保存'))} onTest={(v) => call('config/qbittorrent/test', v, '连接正常', false)}/>}
     {modal?.kind === 'confirm' && <Modal title="删除本地追番计划" busy={busy} onClose={close}><p>删除“{modal.row.title}”的本地计划及关联定时任务。不会删除下载文件或 Bangumi 收藏。</p><div className="anime-modal-actions"><button disabled={busy} onClick={close}>取消</button><button disabled={busy} onClick={() => execute('delete', modal.row)}>确认</button></div></Modal>}
-    {modal?.kind === 'help' && <Modal title="使用说明" onClose={close}><p>添加作品时设置资源要求和运行时间，之后在收件箱查看查找结果、下载进度并手动同步 Bangumi。勾选“必须有中文字幕”后只接受核验通过的中文资源。</p><p>关闭自动查找不影响正在下载的文件，也不修改 Bangumi。同步按钮按最新找到的集数更新，最终集同步后标记看过；本地任务和下载历史保留。</p></Modal>}
+    {modal?.kind === 'help' && <Modal title="使用说明" onClose={close}><p>追更和预约按时间运行；找老番时先选版本。下载完成后点已看，或收起留到以后。</p></Modal>}
   </div>;
 }

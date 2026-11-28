@@ -2,7 +2,7 @@ import { snapshotHandler } from './snapshot.js';
 
 const endpoints = ['snapshot', 'bangumi/library', 'bangumi/metadata', 'config/status', 'config/bangumi/connect',
   'config/bangumi/disconnect', 'config/qbittorrent/save', 'config/qbittorrent/test',
-  'plans/list', 'plans/save', 'plans/requirements', 'plans/schedule', 'plans/download', 'plans/check', 'plans/pause', 'plans/schedulePause', 'plans/delete', 'plans/sync', 'plans/collection'];
+  'config/preferences', 'plans/archive', 'plans/later', 'plans/follow', 'plans/retry', 'plans/folder', 'plans/list', 'plans/save', 'plans/requirements', 'plans/schedule', 'plans/download', 'plans/check', 'plans/pause', 'plans/schedulePause', 'plans/delete', 'plans/sync', 'plans/collection'];
 
 export function registerPanelRoutes(ctx) {
   const handle = snapshotHandler(undefined, undefined, () => ctx.get('schedule'));

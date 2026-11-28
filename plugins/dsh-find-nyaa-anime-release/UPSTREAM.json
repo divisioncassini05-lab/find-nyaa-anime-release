@@ -1118,6 +1118,7 @@
     "references/panel-management.md",
     "references/panel-search.md",
     "references/scheduled-new-anime.md",
+    "scripts/dsh_delivery_log.py",
     "scripts/dsh_doctor.py",
     "scripts/dsh_host.py",
     "scripts/dsh_panel_download.py",

@@ -4,7 +4,7 @@ export const scheduleFor = (plan) => plan?.schedule || (plan?.intervalHours > 0 
 export const hasSchedule = (plan) => scheduleFor(plan).kind !== 'manual';
 export function validateSchedule(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail();
-  const fields = { manual: [], interval: ['hours'], daily: ['time', 'timeZone'], weekly: ['time', 'timeZone', 'weekdays'], once: ['date', 'time', 'timeZone'] }[input.kind];
+  const fields = { manual: [], interval: ['hours'], daily: ['time', 'timeZone'], weekly: ['time', 'timeZone', 'weekdays','date'], once: ['date', 'time', 'timeZone'] }[input.kind];
   if (!fields || Object.keys(input).some((k) => k !== 'kind' && !fields.includes(k))) throw fail();
   if (input.kind === 'manual') return { kind: 'manual' };
   if (input.kind === 'interval') {
@@ -19,7 +19,7 @@ export function validateSchedule(input) {
     if (!Array.isArray(input.weekdays) || !input.weekdays.length || input.weekdays.some((n) => !Number.isInteger(n) || n < 1 || n > 7)) throw fail();
     result.weekdays = [...new Set(input.weekdays)].sort((a, b) => a - b);
   }
-  if (input.kind === 'once') {
+  if (input.kind === 'once' || input.kind === 'weekly' && input.date) {
     const date = /^\d{4}-\d{2}-\d{2}$/u.test(input.date || '') && new Date(`${input.date}T00:00:00Z`);
     if (!date || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== input.date) throw fail();
     result.date = input.date;
@@ -32,6 +32,7 @@ export function scheduleTiming(plan) {
   if (rule.kind === 'interval') return { kind: 'every', every_seconds: rule.hours * 3600 };
   const clock = { time: `${rule.time}:00`, time_zone: rule.timeZone };
   if (rule.kind === 'once') return { kind: 'at', at: { ...clock, date: rule.date } };
+  if (rule.kind === 'weekly' && rule.date) return {kind:'rrule',rrule:`DTSTART;TZID=${rule.timeZone}:${rule.date.replaceAll('-','')}T${rule.time.replace(':','')}00\nRRULE:FREQ=WEEKLY;BYDAY=${rule.weekdays.map(n=>['MO','TU','WE','TH','FR','SA','SU'][n-1]).join(',')}`};
   return { kind: rule.kind, [rule.kind]: { ...clock, ...(rule.kind === 'weekly' ? { weekdays: rule.weekdays } : {}) } };
 }
 export function scheduleLabel(plan) {

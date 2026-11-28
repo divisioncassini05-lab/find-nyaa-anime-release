@@ -171,8 +171,8 @@ test('explicit sync uses latest found despite gaps and no download; no agent tas
   const service = createPlanService({ file, scheduler:()=>host, evidenceReader:async()=>({[plan.id]:{latestFound:{episode:5}}}),
     collectionWriter:async (request)=> { assert.equal(request.throughEpisode,5); assert.equal(request.collectionType,3); return {progress:'synced',collectionType:3}; } });
   const result = await service.mutate('sync', { id: plan.id, revision: plan.revision });
-  assert.equal(result.status,'collection_synced'); assert.equal(host.tasks.size,1);
-  assert.equal((await service.list()).plans[0].syncedEpisode,5);
+  assert.equal(result.status,'saved'); assert.equal(host.tasks.size,1);
+  assert.equal((await service.list()).plans[0].seenEpisode,5);
 }));
 test('strict validation and owner-only RPC', async () => {
   assert.throws(() => validatePlan({ ...values, requireZh: 'yes' }), /invalid_request/);
@@ -304,7 +304,7 @@ test(`scheduler ${failure} outage retains stop and pending status without cloud 
   [p] = (await service.list()).plans;
   assert.equal(p.paused,true);
   assert.equal(p.collectionType,5);
-  assert.equal(p.collectionSync,'pending');
+  assert.equal(p.collectionSync,'local');
 }));
 }
 
@@ -334,113 +334,49 @@ test('catch-up submission queues one complete-package check, never a recurring j
   assert.equal(saved.status, 'queued'); assert.equal(host.tasks.size, 1);
   const task = [...host.tasks.values()][0]; assert.equal(task.kind, 'after');
   assert.match(task.prompt, /"intent":"season_batch"/); assert.match(task.prompt, /禁止拿任意单集/);
-  assert.match(task.prompt, /"bangumi_sync":"start_watching_only"/);
+  assert.match(task.prompt, /"bangumi_sync":"panel_preferences"/);
   assert.match(task.prompt, /dsh_panel_run.py/);
   assert.throws(() => validatePlan({ ...values, mode: 'season_batch', intervalHours: 4 }), /invalid_request/);
   assert.match(planPrompt({ ...values, mode: 'movie' }), /整部剧场版/);
 }));
 
-test('on-hold stops both recurring and queued checks before write, retaining plan on failure', () => fixture(async (original, host, file) => {
-  const service = createPlanService({ file, scheduler: () => host, collectionWriter: async () => { assert.ok([...host.tasks.values()].every((t) => t.status === 'paused')); throw new Error('offline'); } });
-  await original.mutate('save', { ...values, bangumiSubjectId: 123, intervalHours: 4 });
-  const [plan] = (await original.list()).plans;
-  const result = await service.mutate('collection', { id: plan.id, revision: plan.revision, collectionType: 4 });
-  assert.equal(result.status, 'collection_sync_pending');
-  const [held] = (await service.list()).plans; assert.equal(held.paused, true); assert.equal(held.collectionType, 4); assert.equal(held.collectionSync, 'pending');
-  const retry = createPlanService({ file, scheduler: () => host, collectionWriter: async () => ({ status: 'ok' }) });
-  assert.equal((await retry.mutate('collection', { id: held.id, revision: held.revision, collectionType: 5 })).status, 'collection_synced');
-  assert.equal((await retry.list()).plans.length, 1); assert.equal((await retry.list()).plans[0].paused, true);
-}));
-
-test('complete choice pauses a one-shot without deleting its plan', () => fixture(async (original, host, file) => {
-  const service = createPlanService({ file, scheduler: () => host, collectionWriter: async () => ({progress:'synced'}) });
-  await service.mutate('save', { ...values, mode: 'movie', bangumiSubjectId: 123 });
-  const [plan] = (await service.list()).plans;
-  await service.mutate('collection', { id: plan.id, revision: plan.revision, collectionType: 2 });
-  assert.equal(host.tasks.get(plan.runId).status, 'paused');
-  const [kept] = (await service.list()).plans; assert.equal(kept.collectionType, 2); assert.equal(kept.collectionSync, 'synced');
-  await assert.rejects(service.mutate('collection', { id: kept.id, revision: kept.revision, collectionType: 0 }), /invalid_request/);
-}));
-
-test('partial progress remains retryable; hidden collection choices are rejected', () => fixture(async (original, host, file) => {
-  const service = createPlanService({file,scheduler:()=>host,collectionWriter:async ({collectionType})=>({progress:collectionType === 2 ? 'pending' : 'not_requested'})});
-  await service.mutate('save',{...values,intervalHours:4,bangumiSubjectId:123});
-  let [p] = (await service.list()).plans;
-  const result = await service.mutate('collection',{id:p.id,revision:p.revision,collectionType:2});
-  assert.equal(result.status,'collection_partial');
-  [p] = (await service.list()).plans;
-  assert.equal(p.collectionSync,'partial'); assert.equal(p.scheduleActive,false);
-  await assert.rejects(service.mutate('collection',{id:p.id,revision:p.revision,collectionType:3}), /invalid_request/);
-  await assert.rejects(service.mutate('collection',{id:p.id,revision:p.revision,collectionType:1}), /invalid_request/);
-  [p] = (await service.list()).plans;
-  assert.equal(p.paused,true); assert.equal(p.scheduleActive,false); assert.equal(host.tasks.size,1);
-}));
-
-test('finale sync marks watched before downloads finish and pauses first', () => fixture(async (original, host, file) => {
-  await original.mutate('save',{...values,intervalHours:4,bangumiSubjectId:123});
-  const [p] = (await original.list()).plans;
-  const service = createPlanService({file,scheduler:()=>host,evidenceReader:async()=>({[p.id]:{latestFound:{episode:12,finalEpisode:12},completedDownloads:0}}),
-    collectionWriter:async (r)=>{assert.equal(r.collectionType,2);assert.equal(r.throughEpisode,12);assert.equal(host.tasks.get(p.scheduleId).status,'paused');return {collectionType:2,progress:'synced'};}});
-  await service.mutate('sync',{id:p.id,revision:p.revision});
-  const [kept] = (await service.list()).plans;
-  assert.equal(kept.paused,true);assert.equal(kept.syncedEpisode,12);assert.equal(kept.evidence.completedDownloads,0);
-}));
-
-test('unknown found evidence does not synchronize broadcast latest or next target', () => fixture(async (service) => {
-  await service.mutate('save',values);const [p] = (await service.list()).plans;
-  await assert.rejects(service.mutate('sync',{id:p.id,revision:p.revision}),/no_found_episode/);
-}));
-
-for(const progress of ['synced','pending','not_requested']) {
-  test(`already-watched sync stops tracking without inventing episode success: ${progress}`,()=>fixture(async(original,host,file)=>{
-    await original.mutate('save',{...values,intervalHours:4,bangumiSubjectId:123});
-    const [p]= (await original.list()).plans;
-    const service=createPlanService({file,scheduler:()=>host,evidenceReader:async()=>({[p.id]:{latestFound:{episode:12}}}),
-      collectionWriter:async()=>({collectionType:2,progress})});
-    const result=await service.mutate('sync',{id:p.id,revision:p.revision});
-    const [done]=(await service.list()).plans;
-    assert.equal(done.paused,true);assert.equal(done.collectionType,2);
-    assert.equal(host.tasks.get(p.scheduleId).status,'paused');
-    assert.equal(done.collectionAction,'sync');assert.equal(done.collectionEpisode,12);
-    assert.equal(done.syncedEpisode,progress==='synced'?12:undefined);
-    assert.equal(result.status,progress==='synced'?'collection_synced':'collection_partial');
-    assert.equal(result.trackingCompleted,progress==='synced');
-  }));
+async function connectFixture(file) {
+  await writeFile(file.replace(/\.json$/,'.bangumi.json'), JSON.stringify({username:'fixture',account_id:42,version:1}));
 }
-
-test('package retry preserves reviewed regular count and exposes a safe failure',()=>fixture(async(original,host,file)=>{
-  await original.mutate('save',{...values,mode:'season_batch',bangumiSubjectId:123});
-  let count=24, attempts=0;
-  const scopes=[];
-  const service=createPlanService({file,scheduler:()=>host,
-    evidenceReader:async()=>({[(await original.list()).plans[0].id]:{latestPackage:{regularEpisodes:count}}}),
-    collectionWriter:async request=>{
-      scopes.push(request.expectedRegularEpisodes);
-      if(!attempts++)throw Object.assign(new Error('secret must not be shown'),{code:'bangumi_timeout'});
-      return {collectionType:2,progress:'synced',syncedEpisode:24};
-    }});
-  let [plan]=(await service.list()).plans;
-  const first=await service.mutate('collection',{id:plan.id,revision:plan.revision,collectionType:2});
-  assert.equal(first.syncError,'bangumi_timeout');assert.equal(first.status,'collection_sync_pending');
-  count=26;[plan]=(await service.list()).plans;
-  assert.equal(plan.collectionError,'bangumi_timeout');
-  const result=await service.mutate('collection',{id:plan.id,revision:plan.revision,collectionType:2});
-  assert.equal(result.status,'collection_synced');assert.equal(result.syncError,undefined);
-  assert.deepEqual(scopes,[24,24]);
-  [plan]=(await service.list()).plans;
-  assert.equal(plan.syncedEpisode,24);assert.equal(plan.collectionError,undefined);
+async function waitForPlan(service, predicate) {
+  for(let i=0;i<100;i++){const [p]=(await service.list()).plans;if(predicate(p)) return p;await new Promise(r=>setTimeout(r,10));}
+  throw new Error('cloud action did not settle');
+}
+test('local completion archives before the cloud responds; unknown episode count is success',()=>fixture(async(base,host,file)=>{
+  await connectFixture(file);
+  let finish;
+  const gate=new Promise(resolve=>{finish=resolve;});
+  const service=createPlanService({file,scheduler:()=>host,evidenceReader:async()=>({}),collectionWriter:async(req)=>{
+    assert.equal(req.collectionType,2); assert.ok([...host.tasks.values()].every(t=>t.status==='paused'));await gate;
+    return {collectionType:2,progress:'unknown_total'};
+  }});
+  const {id}=await service.mutate('save',{...values,mode:'movie',bangumiSubjectId:123});
+  assert.equal((await service.mutate('collection',{id,collectionType:2})).status,'saved');
+  const [p]=(await service.list()).plans;assert.ok(p.archived && p.paused);finish();
+  assert.equal((await waitForPlan(service,p=>p.collectionSync==='synced')).syncedEpisode,undefined);
+  for(const invalid of [1,3])await assert.rejects(service.mutate('collection',{id,collectionType:invalid}),/invalid_request/);
 }));
-
-test('progress retry preserves its original scope when another episode was found',()=>fixture(async(original,host,file)=>{
-  await original.mutate('save',{...values,bangumiSubjectId:123});
-  const [p]=(await original.list()).plans;
-  let latest=5;const scopes=[];
-  const service=createPlanService({file,scheduler:()=>host,evidenceReader:async()=>({[p.id]:{latestFound:{episode:latest}}}),
-    collectionWriter:async(r)=>{scopes.push(r.throughEpisode);return {collectionType:2,progress:scopes.length===1?'pending':'synced'};}});
-  await service.mutate('sync',{id:p.id,revision:p.revision});
-  latest=6;const [pending]=(await service.list()).plans;
-  await service.mutate('sync',{id:p.id,revision:pending.revision});
-  assert.deepEqual(scopes,[5,5]);assert.equal((await service.list()).plans[0].syncedEpisode,5);
+test('retry replays original episode after a network error without searching or downloading',()=>fixture(async(base,host,file)=>{
+  await connectFixture(file);
+  let latest=5; const requests=[];
+  const {id}=await base.mutate('save',{...values,bangumiSubjectId:123});
+  const service=createPlanService({file,scheduler:()=>host,evidenceReader:async()=>({[id]:{latestFound:{episode:latest}}}),collectionWriter:async req=>{
+    requests.push(req.throughEpisode); if(requests.length===1)throw Object.assign(new Error(),{code:'bangumi_timeout'});return {progress:'synced',collectionType:3};
+  }});
+  await service.mutate('sync',{id});const local=await waitForPlan(service,p=>p.collectionError==='bangumi_timeout');assert.equal(local.seenEpisode,5);
+  latest=6;await service.mutate('retry',{id});assert.equal((await waitForPlan(service,p=>p.collectionSync==='synced')).syncedEpisode,5);
+  assert.deepEqual(requests,[5,5]);assert.equal(host.tasks.size,0);
+}));
+test('finale stops the timer locally even in read-only mode',()=>fixture(async(base,host,file)=>{
+  await connectFixture(file);await writeFile(file.replace(/\.json$/,'.workbench.json'),'{"syncMode":"read"}');
+  const {id}=await base.mutate('save',{...values,intervalHours:4,bangumiSubjectId:123});
+  const service=createPlanService({file,scheduler:()=>host,evidenceReader:async()=>({[id]:{latestFound:{episode:12,finalEpisode:12}}}),collectionWriter:async()=>assert.fail('read-only')});
+  await service.mutate('sync',{id});const [p]=(await service.list()).plans;assert.equal(p.seenEpisode,12);assert.ok(p.paused&&p.archived);assert.equal(host.tasks.get(p.scheduleId).status,'paused');
 }));
 
 test('old panel prompt upgrades without resuming a paused schedule', () => fixture(async (service, host) => {
@@ -475,7 +411,7 @@ test('identity edits cannot reuse found progress or alter schedules; condition e
   [plan] = (await service.list()).plans;
   assert.equal(plan.bangumiSubjectId,123);
   assert.equal(plan.trackId,p.trackId);
-  assert.equal(plan.syncedEpisode,5);
+  assert.equal(plan.seenEpisode,5);
   assert.deepEqual(plan.evidence,evidence[p.id]);
   assert.equal(plan.intervalHours,12);
   assert.equal(plan.requireZh,true);

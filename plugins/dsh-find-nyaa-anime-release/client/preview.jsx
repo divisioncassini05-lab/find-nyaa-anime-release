@@ -6,7 +6,8 @@ import { marketLibrary, marketShows, marketPlans } from './market-fixture.mjs';
 
 const style = document.createElement('style'); style.textContent = css; document.head.append(style);
 const params = new URLSearchParams(location.search);
-const market = params.get('state') === 'market';
+const market = params.get('state') === 'market' || location.pathname.endsWith('/market.html');
+let demoPreferences = {syncMode:'checkin',tier:'browse',subtitle:'prefer',allowUpward:true,allowDowngrade:false};
 if (params.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
 const fixture = [
   { id:'demo-1', bangumiSubjectId:101, title:'葬送的芙莉莲', season:'S02', handled:5, latest:5, target:6, total:12, phase:'airing', waiting:false, pending:0, latestDelivery:{episode:5, checkedAt:'2026-11-07T10:00:00Z', sourceUrl:'https://nyaa.si/view/123456'} },
@@ -33,7 +34,7 @@ async function loadBangumi() {
   ] };
 }
 async function loadConfig() {
-  return { bangumi: { connected: params.get('state') === 'connection' ? demoConnected : true, username: 'preview-user', account_id: 1 }, qbittorrent: { configured: true, executable: 'qbittorrent.exe', download_directory: 'D:/Anime', web_url: null, username: null, password_configured: false } };
+  return { preferences:demoPreferences, bangumi: { connected: params.get('state') === 'connection' ? demoConnected : true, username: 'preview-user', account_id: 1 }, qbittorrent: { configured: params.get('qb')!=='off', executable: 'qbittorrent.exe', download_directory: 'D:/Anime', web_url: null, username: null, password_configured: false } };
 }
 let demoConnected = false;
 let demoPlans = params.get('state') === 'empty' ? [] : [{ id:'preview-plan', revision:1, trackId:'demo-1', title:'葬送的芙莉莲', season:'S02', mode:'next_tracked', tier:'browse', requireZh:false, enqueue:false, intervalHours:24, scheduleId:'preview-task', scheduleActive:true, nextCheck:'2026-11-09T10:00:00Z' }];
@@ -47,17 +48,25 @@ if (params.get('state') === 'missing') {
   demoPlans[0].evidence.resources=[1,2,3,4,5].map(episode=>({...demoPlans[0].evidence.latestFound,episode,infoHash:String(episode).repeat(40),download:{status:episode<=2?'completed':'not_submitted'}}));
   demoPlans.push({id:'found-package',revision:1,trackId:'demo-4',title:'紫罗兰永恒花园',mode:'season_batch',tier:'browse',enqueue:false,intervalHours:0,evidence:{foundPackage:true,completedDownloads:0,latestPackage:{scope:'season',infoHash:'b'.repeat(40),canDownload:true},download:{status:'not_submitted'}}});
 }
-async function loadPlans() { return { plans: structuredClone(market ? marketPlans : demoPlans), schedulerAvailable:true }; }
+if(market) demoPlans=structuredClone(marketPlans);
+async function loadPlans() { return { plans: structuredClone(demoPlans), schedulerAvailable:true }; }
 async function saveConfig(endpoint, payload) {
-  if (market) throw new Error('Documentation preview is read-only');
-  if (endpoint === 'plans/download') { const p=demoPlans.find(p=>p.id===payload.id); const resource=p.evidence.resources?.find(r=>r.infoHash===payload.infoHash); if(resource) resource.download={status:'downloading',progress:.43}; else p.evidence.download={status:'downloading',progress:.43};p.revision++;return {status:'download_submitted'}; }
+  if(endpoint==='config/preferences'){demoPreferences={...demoPreferences,...payload};return demoPreferences;}
+  if(['plans/archive','plans/later','plans/follow'].includes(endpoint)){
+    const p=demoPlans.find(p=>p.id===payload.id);
+    if(endpoint==='plans/archive')p.archived=true;
+    if(endpoint==='plans/later')p.selectedHash=p.laterHash=payload.infoHash;
+    if(endpoint==='plans/follow')p.seenEpisode=payload.episode;
+    return {status:'saved'};
+  }
+  if (endpoint === 'plans/download') { const p=demoPlans.find(p=>p.id===payload.id); p.selectedHash=payload.infoHash;const resource=[...(p.evidence.candidates || []),...(p.evidence.resources || [])].find(r=>r.infoHash===payload.infoHash); if(resource) resource.download={status:'downloading',progress:.43}; else p.evidence.download={status:'downloading',progress:.43};p.revision++;return {status:'download_submitted'}; }
   if (endpoint === 'plans/requirements' || endpoint === 'plans/schedule') { const p=demoPlans.find(p=>p.id===payload.id);Object.assign(p,payload,{revision:p.revision+1});if(payload.schedule) {p.scheduleId=payload.schedule.kind==='manual'?null:'preview-task';p.scheduleActive=payload.schedule.kind!=='manual'&&!p.schedulePaused;}return {status:'saved'}; }
   if (endpoint === 'plans/schedulePause') { const p=demoPlans.find(p=>p.id===payload.id);p.schedulePaused=payload.paused;p.scheduleActive=!payload.paused;p.revision++;return {status:'saved'}; }
   if (endpoint === 'config/bangumi/connect') { demoConnected = true; return {status:'connected',username:'preview-user',account_id:1}; }
   if (endpoint === 'config/bangumi/disconnect') { demoConnected = false; return {status:'disconnected'}; }
   if (endpoint === 'plans/check') { const plan=demoPlans.find(p=>p.id===payload.id); plan.checkStatus='queued'; plan.revision++; return {status:'queued'}; }
-  if (endpoint === 'plans/sync') {const plan=demoPlans.find(p=>p.id===payload.id);const completed=params.get('state')==='watched-gap'||plan.evidence.latestFound.finalEpisode===plan.evidence.latestFound.episode;Object.assign(plan,{syncedEpisode:plan.evidence.latestFound.episode,collectionSync:'synced',collectionProgress:'synced',collectionAction:'sync',collectionType:completed?2:3,paused:completed||plan.paused,revision:plan.revision+1});return {status:'collection_synced',trackingCompleted:completed};}
-  if (endpoint === 'plans/collection') { const plan = demoPlans.find((p) => p.id === payload.id); Object.assign(plan, {collectionType:payload.collectionType, collectionSync:'synced', collectionProgress:payload.collectionType===2?'synced':'not_requested', paused:[2,4,5].includes(payload.collectionType) || plan.paused, revision:plan.revision+1}); return {status:'collection_synced'}; }
+  if (endpoint === 'plans/sync') {const plan=demoPlans.find(p=>p.id===payload.id);const completed=params.get('state')==='watched-gap'||plan.evidence.latestFound.finalEpisode===plan.evidence.latestFound.episode;Object.assign(plan,{archived:completed,seenEpisode:plan.evidence.latestFound.episode,syncedEpisode:plan.evidence.latestFound.episode,collectionSync:'synced',collectionProgress:'synced',collectionAction:'sync',collectionType:completed?2:3,paused:completed||plan.paused,revision:plan.revision+1});return {status:'collection_synced',trackingCompleted:completed};}
+  if (endpoint === 'plans/collection') { const plan = demoPlans.find((p) => p.id === payload.id); Object.assign(plan, {archived:true,collectionType:payload.collectionType, collectionSync:'synced', collectionProgress:payload.collectionType===2?'synced':'not_requested', paused:[2,4,5].includes(payload.collectionType) || plan.paused, revision:plan.revision+1}); return {status:'collection_synced'}; }
   if (endpoint === 'plans/save') { const old = demoPlans.find((p) => p.id === payload.id); if (old && (old.title !== payload.title || old.season !== payload.season)) throw new Error('plan_identity_change'); if (old) Object.assign(old, payload, { revision:old.revision+1 }); else demoPlans.push({ ...payload, id:`preview-${demoPlans.length+1}`, revision:1 }); }
   if (endpoint === 'plans/pause') { const plan = demoPlans.find((p) => p.id === payload.id); plan.paused = payload.paused; plan.revision++; }
   if (endpoint === 'plans/delete') demoPlans = demoPlans.filter((p) => p.id !== payload.id);
