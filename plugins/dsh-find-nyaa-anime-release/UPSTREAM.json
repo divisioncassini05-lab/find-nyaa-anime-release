@@ -640,7 +640,7 @@
     },
     {
       "path": "scripts/runtime_paths.py",
-      "sha256": "7296992b55f3e49e515bce61184c0c7bdd8312115386d0db1e9cdc6557676932"
+      "sha256": "a3a76da242593ea3f5095b6521b1e9bfd350469656e65c77d9b86673e572cc68"
     },
     {
       "path": "scripts/scheduled_watch.py",

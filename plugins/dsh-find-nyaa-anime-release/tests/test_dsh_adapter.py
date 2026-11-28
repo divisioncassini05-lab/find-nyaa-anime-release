@@ -257,8 +257,9 @@ def test_core_uses_dsh_inventory_not_codex(tmp_path):
 
 def test_default_client_paths_are_portable(monkeypatch):
     import qbittorrent_submit as qb
-    assert 'C:\\User_data' not in str(qb.DEFAULT_SAVE_PATH)
-    assert qb.DEFAULT_SAVE_PATH.is_absolute()
+    assert qb.DEFAULT_SAVE_PATH == paths.download_directory()
+    monkeypatch.delenv('ANIME_DSH_DOWNLOAD_DIR', raising=False)
+    assert paths.download_directory() == Path.home() / 'Downloads' / 'Anime'
 
 
 @pytest.mark.parametrize('remote', ['/srv/media/anime', 'D:/Anime/Series', r'\\server\media\anime'])
