@@ -13,6 +13,28 @@ Never use Codex tools, local Codex records or an assumed model/browser API. For 
 or changing schedules and cleanup, read [DSH host integration](references/dsh-host-runtime.md).
 Read the matching workflow and load supporting references only when needed.
 
+## Interactive search access
+
+Use the first real online lookup as the permission check. Reuse existing access.
+Do not run a probe at install time, on local reads or before each search.
+If the host requires approval for that lookup, request it directly on the
+actual command. If the sandbox first reports an eligible access failure,
+request approval once for that same step. Keep the query, scope and run.
+Use the current DSH terminal permission flow for the actual command,
+including the panel wrapper for a panel search. Name the site and action
+in the user's language. Prefer a site-specific network
+grant when available. Never suggest a blanket Python, shell or script prefix.
+Let the host remember a narrow grant only if the user chooses. Search access
+does not authorize downloads. Disclose any client action separately.
+
+Continue from the approved result without running it twice. On refusal,
+`blocked by policy` or unavailable approval, stop and report the step and
+sanitized host error. Do not change settings or try another command to evade
+the decision. HTTP errors and empty results are not permission prompts.
+Background runs keep their scheduled recovery rules without interactive setup.
+
+## Workflow
+
 Use compact evidence output as described in the retrieval workflow. Reuse complete
 reports already read; do not dump the entire library, source code or all references
 for routine searches. Delivery performs its own fresh audit. Optional integration

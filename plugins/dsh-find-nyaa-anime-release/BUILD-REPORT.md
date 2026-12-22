@@ -1,3 +1,15 @@
+# Build verification: 0.2.16
+
+- The first interactive online search uses the host's approval flow when
+  required. The DSH adapter keeps panel commands on the panel wrapper.
+  Eight distribution checks passed, including host-specific approval guidance.
+- Offline Windows runs passed 817 core Python tests, 938 DSH Python tests and
+  311 Node tests. Each Python suite skipped three and excluded the live test.
+  The combined DSH run warned about the unregistered live marker. Node skipped
+  five tests. Rebuilding the DSH client left the tracked bundle unchanged.
+- These checks cover the delivered instructions and offline workflows.
+  They do not exercise a real host approval dialog, network search or download.
+
 # Build verification: 0.2.15
 
 - Cache creation or write failure moves the run to system temporary storage. Offline

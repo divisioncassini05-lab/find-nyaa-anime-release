@@ -68,6 +68,8 @@ $skill-installer install https://github.com/divisioncassini05-lab/find-nyaa-anim
 
 安装后新建一个 Codex 任务即可使用。
 
+第一次找番时，直接说片名和需求即可。需要联网授权时，Skill 会在实际检索时向 Codex 申请。若弹出确认框，请核对网站和操作范围。是否能记住授权由当前环境决定。已经允许的操作会直接继续。遇到策略明确拒绝时，Skill 会说明卡在哪一步。允许检索不代表允许下载。
+
 ### 手动安装
 
 1. 下载本仓库 ZIP 并解压。

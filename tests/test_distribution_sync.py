@@ -66,3 +66,18 @@ def test_published_distributions_are_in_sync():
                             cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)['changed'] is False
+
+
+def test_search_approval_uses_the_installed_host():
+    core = (sync.CORE / 'SKILL.md').read_text(encoding='utf-8')
+    dsh = (sync.PLUGIN / sync.SKILL / 'SKILL.md').read_text(encoding='utf-8')
+    for instructions in (core, dsh):
+        access = instructions.split('## Interactive search access\n', 1)[1].split('\n## ', 1)[0]
+        assert 'first real online lookup' in access and 'Reuse existing access' in access
+        assert 'once for that same step' in access
+        assert 'blocked by policy' in access and 'stop and report' in access
+        assert 'without running it twice' in access
+        assert 'Background runs' in access
+    assert 'sandbox_permissions="require_escalated"' in core
+    assert 'DSH terminal permission flow' in dsh and 'panel wrapper' in dsh
+    assert 'require_escalated' not in dsh and 'exec_command' not in dsh

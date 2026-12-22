@@ -171,6 +171,13 @@ def rebuild(source, output_root=None, *, emit=True):
         'or changing schedules and cleanup, read [DSH host integration](references/dsh-host-runtime.md).\n'
         'Read the matching workflow and load supporting references only when needed.'))
     edit('SKILL.md', lambda text: replace_once(text,
+        'In Codex, when supported, use `exec_command` with\n'
+        '`sandbox_permissions="require_escalated"` and a short `justification` naming\n'
+        "the site and action in the user's language. Prefer a site-specific network\n",
+        'Use the current DSH terminal permission flow for the actual command,\n'
+        'including the panel wrapper for a panel search. Name the site and action\n'
+        "in the user's language. Prefer a site-specific network\n"))
+    edit('SKILL.md', lambda text: replace_once(text,
         'Provide usage guidance only when the user asks for an introduction or tutorial.\n'
         'A scheduled/background run never opens setup windows.\n'
         'When the user asks to connect Bangumi/enter a token, run\n'
