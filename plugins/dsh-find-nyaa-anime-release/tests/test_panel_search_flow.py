@@ -17,6 +17,13 @@ from test_panel_context import setup
 from watch_v3.store import StateRepository
 
 
+def test_panel_instructions_preserve_host_policy_and_scoped_episode_batch():
+    doc = (SKILL / 'references/panel-search.md').read_text(encoding='utf-8')
+    assert 'dsh_panel_run.py --plan-id ID search start --query' in doc
+    assert '--episodes' in doc and 'missing_episodes' in doc and 'shared_text' in doc
+    assert '--intent' not in doc and '--tier' not in doc and '--enqueue-qbittorrent' not in doc
+
+
 def prepared(tmp_path, monkeypatch):
     state, plan = setup(tmp_path, title='飙马野郎', trackId='steel', requireZh=False)
     StateRepository(state).command('steel', 'create_track', identity={'title': '飙马野郎',
@@ -91,6 +98,38 @@ def test_panel_full_flow_records_validated_find_and_preserves_manual_progress(tm
     saved = panel.read(panel.result_path(state, 'wanted'), {})
     assert saved['finds'][0]['episode'] == 2
     assert Path(saved['finds'][0]['reviewPath']).is_file()  # durable copy before scratch cleanup
+
+
+@pytest.mark.parametrize('mode,enqueue', [('latest_regular', False), ('missing_episodes', True), ('season_batch', False)])
+def test_panel_episode_batch_requires_missing_link_only_plan(tmp_path, monkeypatch, capsys, mode, enqueue):
+    state, plan, client = prepared(tmp_path, monkeypatch)
+    state, plan = setup(tmp_path, title='飙马野郎', trackId='steel', requireZh=False, mode=mode, enqueue=enqueue)
+    monkeypatch.setattr(panel, 'ensure_watching', lambda *args: pytest.fail('unexpected write'))
+    with pytest.raises(ValueError, match='episode_batch_is_check_only'):
+        call(state, capsys, 'start', '--query', 'Steel Ball Run', '--episodes', '1', '2')
+    assert not client.calls
+
+
+def test_panel_gaps_share_evidence_but_never_reuse_a_recorded_episode(tmp_path, monkeypatch, capsys):
+    state, plan, client = prepared(tmp_path, monkeypatch)
+    _, plan = setup(tmp_path, title='飙马野郎', trackId='steel', requireZh=False, mode='missing_episodes')
+    before = state.read_bytes()
+    start = ('start', '--query', 'Steel Ball Run', '--pages', '1', '--episodes', '1', '2')
+    _, listing = call(state, capsys, *start)
+    assert listing['columns'][1] == 'title' and listing['check_only_episodes'] == [1, 2]
+    run = listing['run']
+    call(state, capsys, 'details', '--run', run, '--ids', '2165948')
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps([decision(client)])))
+    code, result = call(state, capsys, 'finish', '--run', run)
+    assert code == 0 and result['status'] == 'episodes_partial' and result['remaining_episodes'] == [1]
+    saved = panel.read(panel.result_path(state, 'wanted'), {})
+    assert [entry['episode'] for entry in saved['finds']] == [2]
+    assert Path(saved['finds'][0]['reviewPath']).is_file()
+    with pytest.raises(ValueError, match='episode_not_missing'):
+        call(state, capsys, *start)
+    assert state.read_bytes() == before and len([c for c in client.calls if c[0] == 'listing']) == 1
+    code, result = call(state, capsys, 'close', '--run', run, '--status', 'latest_unresolved', '--reason', 'E01 unresolved')
+    assert code == 0 and not Path(run).exists()
 
 
 def test_changed_plan_cannot_finish_old_session(tmp_path, monkeypatch, capsys):

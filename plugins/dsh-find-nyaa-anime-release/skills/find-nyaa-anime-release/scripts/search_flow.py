@@ -22,7 +22,8 @@ from evidence_artifacts import WorkspaceUnavailable, new_workspace, owned_run, c
 from http_transport import TransportError, error_code, scheduled_outcome
 from quality_review import bounds, policy_from_args, validate_policy
 from runtime_paths import DEFAULT_STATE
-from search_presentation import compact_duplicates, description_blocks, response_parts
+from search_presentation import (OUTPUT_BYTES, compact_duplicates, compact_parts, compact_receipt,
+                                 description_blocks, encoded_size, response_parts)
 from scheduled_watch import (SEARCH_OUTCOMES, plan_retry, timestamp, validate_intent,
                              verify_application, weekly_fields)
 from watch_v3.evidence import DiscoveryService, QualityPolicy, ReviewManifest, ReviewValidator
@@ -104,8 +105,13 @@ def load_session(state, run, binding=None, *, closing=False):
     return run, session
 
 
-def present(state, run, session, response):
-    parts = list(response_parts(response))
+def present(state, run, session, response, *, context=None):
+    if session.get('compact'):
+        # start appends identity/policy once. Reserve room before issuing the first view.
+        reserve = encoded_size(context) if context else 0
+        parts = list(compact_parts(response, OUTPUT_BYTES - reserve))
+    else:
+        parts = list(response_parts(response))
     session['pending_views'] = []
     for part in parts[1:]:
         session['view_count'] = session.get('view_count', 0) + 1
@@ -119,7 +125,9 @@ def present(state, run, session, response):
 
 def view_status(response, session):
     response['unread_parts'] = len(session.get('pending_views', []))
-    if response['unread_parts']:
+    if response['unread_parts'] and session.get('compact'):
+        response['next'] = 'Read all. Run view --run RUN until unread_parts=0 before continuing.'
+    elif response['unread_parts']:
         response['next'] = 'Read all titles/details here, then run view --run RUN for the next intact part. Collect/details/finish are blocked until unread_parts is zero. Do not grep or count title patterns instead of reading.'
     return response
 
@@ -145,7 +153,8 @@ def check_schedule_context(context, show, intent):
 
 
 def start(state, *, track_id=None, title=None, query=None, pages=2, intent='next_tracked',
-          episode=None, policy=None, binding=None, scope=None, client=None, schedule_context=None, delivery_args=None):
+          episode=None, policy=None, binding=None, scope=None, client=None, schedule_context=None, delivery_args=None,
+          compact=False, episodes=None):
     policy = policy or policy_from_args(argparse.Namespace())
     validate_policy({'quality_policy': policy}, policy)
     repo = StateRepository(state)
@@ -159,6 +168,13 @@ def start(state, *, track_id=None, title=None, query=None, pages=2, intent='next
     if schedule_context is not None:
         schedule_context = check_schedule_context(schedule_context, show, intent)
     wants_download = binding.get('enqueue') if binding is not None else getattr(delivery_args, 'enqueue_qbittorrent', False)
+    if episodes is not None:
+        need(intent == 'specific_episode' and episode is None and scope is None
+             and isinstance(episodes, list) and episodes
+             and all(type(n) is int and n > 0 for n in episodes), 'specific_episodes_required')
+        need(not wants_download and schedule_context is None and
+             (binding is None or binding.get('mode') == 'missing_episodes'), 'episode_batch_is_check_only')
+        episodes = list(dict.fromkeys(episodes))
     if wants_download and query and show and not package and any(not op.get('committed') for op in show['operations'].values()):
         from watch_v3.cli import client as delivery_client, parser as watch_parser
         from watch_v3.workflow import Workflow, render_report
@@ -168,21 +184,24 @@ def start(state, *, track_id=None, title=None, query=None, pages=2, intent='next
             return render_report(repo, resumed)
     context = {'identity': identity_context(show) if show and not package else scope,
                'intent': intent, 'quality_policy': policy, 'size_bounds_gib': bounds(policy)}
+    if episodes is not None:
+        context['check_only_episodes'] = episodes
     if not query:
         return {'status': 'query_required', 'read_only': True, **context,
                 'write_directory': str(Path(state).resolve().parent),
                 'next': 'Choose distinctive verified work aliases (usually the romanized release name); batch them as repeated --query arguments. Interpret season markers from titles, not fragile query suffixes. The skill creates its temporary evidence directory.'}
-    need(intent != 'specific_episode' or type(episode) is int and episode > 0, 'target_episode_required')
+    need(intent != 'specific_episode' or episodes or type(episode) is int and episode > 0, 'target_episode_required')
     need(not package or isinstance(scope, dict) and scope.get('kind') == intent, 'package_scope_required')
     session = {'kind': 'semantic-search-session', 'binding': binding, 'policy': policy,
                'track_id': show['track_id'] if show and not package else None,
                'identity_revision': show['identity_revision'] if show and not package else None,
-               'intent': intent, 'episode': episode, 'scope': scope,
+               'intent': intent, 'episode': episode, 'episodes': episodes, 'scope': scope, 'compact': compact,
                'listings': [], 'details': {}, 'errors': [], 'schedule_context': schedule_context}
     try:
         run = new_workspace(state)
         run = save(run / 'session.json', session, state).parent
-        return {**collect(state, run, query=query, pages=pages, binding=binding, client=client), **context}
+        return {**collect(state, run, query=query, pages=pages, binding=binding, client=client,
+                          context=context), **context}
     except WorkspaceUnavailable:
         if schedule_context is None:
             raise
@@ -200,7 +219,7 @@ def request_error(key, error):
     return {'request': key, 'error': type(error).__name__, 'scheduled_outcome': outcome}
 
 
-def collect(state, run, *, query, pages=2, binding=None, client=None):
+def collect(state, run, *, query, pages=2, binding=None, client=None, context=None):
     run, session = load_session(state, run, binding)
     need(not session.get('pending_views'), 'unread_search_output')
     need(type(pages) is int and 1 <= pages <= 20, 'invalid_page_count')
@@ -224,13 +243,19 @@ def collect(state, run, *, query, pages=2, binding=None, client=None):
             session['listings'].append(name)
             session['errors'] = [e for e in session['errors'] if e.get('request') != key]
             reports.append(table(report, session['policy'], session.get('scope')))
+            more = session.setdefault('next_pages', {})
+            if report['later_pages']:
+                more[query] = page + 1
+            else:
+                more.pop(query, None)
             if page + 1 not in report['later_pages']:
                 break
     reports = compact_duplicates(reports, [table(page, session['policy'], session.get('scope')) for page in existing])
     return present(state, run, session,
         {'status': 'search_incomplete' if session['errors'] else 'listings_ready',
          'run': str(run), 'listings': reports, 'errors': session['errors'],
-         'next': 'Read every original title. repeated_ids are identical rows already shown, with their additional query/page provenance retained here. Fetch plausible details together; collect more pages only if coverage is unresolved.'})
+         'next': 'Read every original title. repeated_ids are identical rows already shown, with their additional query/page provenance retained here. Fetch plausible details together; collect more pages only if coverage is unresolved.'},
+        context=context)
 
 
 def evidence_refs(report):
@@ -336,6 +361,7 @@ def make_review(state, run, session, decision):
         episode = decision.get('episode')
         need(type(episode) is int and episode > 0, 'target_episode_required')
         need(session['episode'] is None or episode == session['episode'], 'target_episode_conflict')
+        need(session.get('episodes') is None or episode in session['episodes'], 'target_episode_conflict')
         review = DiscoveryService().draft(show, listings, detail_path, session['intent'], episode, session['policy'])
         need(selection.get('kind') == 'regular', 'regular_episode_decision_required')
         numbering = selection.get('numbering', {})
@@ -411,10 +437,73 @@ def final_receipt(result, scopes, session):
     return result
 
 
+def check_episodes(state, run, session, decisions, *, binding, client):
+    """Reuse one discovery for separate link-only audits, with no inferred episode mapping."""
+    items = decisions if isinstance(decisions, list) else [decisions]
+    need(items and all(isinstance(d, dict) for d in items), 'semantic_decision_required')
+    checked = session.setdefault('checked_episodes', {})
+    targets = [d.get('episode') for d in items]
+    ids = [str(d.get('candidate_id', '')) for d in items]
+    need(all(type(n) is int and n in session['episodes'] for n in targets), 'target_episode_conflict')
+    need(len(set(targets)) == len(items) and all(str(n) not in checked for n in targets),
+         'duplicate_episode_check')
+    need(len(set(ids)) == len(items) and not set(ids).intersection(checked.values()), 'reused_episode_release')
+    need(all(cid in session['details'] for cid in ids), 'candidate_details_required')
+    results, errors = [], []
+    facts = None
+    for episode, item in zip(targets, items):
+        try:
+            result = finish(state, run, item, binding=binding, client=client, keep_run=True)
+        except WorkflowError as exc:
+            errors.append({'episode': episode, **exc.as_dict()})
+            continue
+        except (TransportError, TimeoutError, ConnectionError) as exc:
+            errors.append({'episode': episode, **request_error({'candidate_id': item['candidate_id']}, exc)})
+            continue
+        except ValueError as exc:
+            # A local mapping error is repairable for one episode. Run, identity
+            # and policy errors affect every episode and must stop the whole call.
+            if str(exc) not in {'evidence_ref_not_in_candidate', 'evidence_quotes_required',
+                                'regular_episode_decision_required', 'numbering_review_required',
+                                'single_regular_file_unconfirmed', 'comparison_details_required',
+                                'selection_required', 'quality_comparison_required'}:
+                raise
+            errors.append({'episode': episode, 'code': str(exc)})
+            continue
+        need(result.get('eligibility') == 'passed' and result.get('target_episode') == episode,
+             'episode_check_failed')
+        selected = result['selected']
+        checked[str(episode)] = selected['nyaa_id']
+        facts = result['search_facts']
+        if session.get('compact'):
+            # Evidence has already been read. Do not echo entire subtitle descriptions,
+            # the identical policy or the query transcript once per episode.
+            entry = {k: v for k, v in selected.items() if k != 'subtitle_evidence'}
+            entry.setdefault('subtitle_evidence_count', len(selected.get('subtitle_evidence') or []))
+            results.append({'episode': episode, **entry})
+        else:
+            results.append(result)
+    remaining = [n for n in session['episodes'] if str(n) not in checked]
+    response = {'status': 'review_required' if errors else 'episodes_partial' if remaining else 'episodes_checked',
+                'checked_now': results, 'remaining_episodes': remaining, 'errors': errors,
+                'search_facts': facts, 'state_update': 'none', 'qbittorrent': {'status': 'not_attempted'}}
+    if remaining:
+        response['run'] = str(save(run / 'session.json', session, state).parent)
+        response['next_pages'] = session.get('next_pages', {})
+        response['next'] = 'Reuse this run for remaining episodes. Finish only new decisions or close with the supported outcome.'
+    else:
+        response['cleanup'] = cleanup(StateRepository(state), run=run)
+    return response
+
+
 def finish(state, run, decision, *, binding=None, client=None, enqueue=False, delivery_args=None, keep_run=False):
     run, session = load_session(state, run, binding)
     need(not session.get('pending_views'), 'unread_search_output')
     need(not session['errors'], 'incomplete_search_evidence')
+    if session.get('episodes') is not None:
+        need(not enqueue and session['intent'] == 'specific_episode', 'episode_batch_is_check_only')
+        if not keep_run:
+            return check_episodes(state, run, session, decision, binding=binding, client=client)
     if isinstance(decision, list):
         need(decision and not enqueue, 'choices_require_link_only')
         results = [finish(state, run, item, binding=binding, client=client, keep_run=True) for item in decision]
@@ -446,12 +535,14 @@ def finish(state, run, decision, *, binding=None, client=None, enqueue=False, de
         else:
             _, result, _ = package_release.audit(path, session['policy'], client=client)
     final_receipt(result, scopes, session)
-    # Keep the audit result intact; append the factual receipt and owned cleanup.
+    # The validator and host see full evidence. Only the link-only display may use refs.
     if not keep_run and (result.get('eligibility') == 'passed' or result.get('status') in {'delivery_recorded', 'already_accepted', 'recovered'}):
         try:
             result['cleanup'] = cleanup(StateRepository(state), run=run) if run.exists() else {'status': 'already_cleaned'}
         except (ValueError, OSError):
             result['cleanup'] = {'status': 'cleanup_pending'}
+    if session.get('compact') and not enqueue:
+        return compact_receipt(result, decision, review)
     return result
 
 
@@ -498,6 +589,11 @@ def close(state, run, status, reason, *, binding=None, schedule_context=None, in
         result.update(status='search_incomplete', errors=session['errors'], run=str(run))
         if context is None:
             return result
+    if (session['intent'] == 'specific_episode' and session.get('next_pages')
+            and status in {'no_nyaa_release_for_target', 'release_unqualified', 'subtitle_unqualified'}):
+        return {'status': 'coverage_incomplete', 'run': str(run), 'next_pages': session['next_pages'],
+                'state_update': 'none',
+                'next': 'Collect remaining pages for this exact target, or close as latest_unresolved with the scope checked.'}
     if context is not None:
         need(not interactive, 'scheduled_session_cannot_be_interactive')
         check_schedule_context(context, show, session['intent'])
@@ -558,6 +654,8 @@ def parser():
     start_parser.add_argument('--query', action='append'); start_parser.add_argument('--pages', type=int, default=2)
     start_parser.add_argument('--intent', choices=['latest_regular', 'specific_episode', 'next_tracked', 'season', 'movie'], default='next_tracked')
     start_parser.add_argument('--episode', type=int)
+    start_parser.add_argument('--episodes', nargs='+', type=int, help='Check multiple specific episodes in one read-only search')
+    start_parser.add_argument('--full-output', action='store_true', help='Use the legacy verbose evidence format for the run')
     start_parser.add_argument('--schedule-context', type=Path)
     start_parser.add_argument('--enqueue-qbittorrent', action='store_true', help='Check existing pending downloads before searching')
     scope_group = start_parser.add_mutually_exclusive_group()
@@ -590,6 +688,7 @@ def execute(args, *, binding=None, client=None):
     if args.command == 'start':
         return start(args.state, track_id=args.track_id, title=args.title, query=args.query,
                      pages=args.pages, intent=args.intent, episode=args.episode, policy=policy_from_args(args),
+                     compact=not args.full_output, episodes=args.episodes,
                      scope=json.load(sys.stdin) if args.scope_stdin else read(args.scope) if args.scope else None,
                      binding=binding, client=client, delivery_args=args,
                      schedule_context=(json.load(sys.stdin) if str(args.schedule_context) == '-' else
@@ -633,7 +732,7 @@ def run(argv=None, *, binding=None):
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
     if result.get('schedule_receipt'):
         return 0
-    return 6 if result['status'] in {'search_failed', 'review_required', 'search_incomplete',
+    return 6 if result['status'] in {'search_failed', 'review_required', 'search_incomplete', 'coverage_incomplete',
                                     'schedule_context_required', 'schedule_pending'} else 0
 
 

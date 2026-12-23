@@ -543,6 +543,14 @@ def execute_search(args, plan):
     binding = {key: plan.get(key) for key in ('id', 'revision', 'trackId', 'title', 'season',
                'bangumiSubjectId', 'mode', 'tier', 'requireZh', 'enqueue')}
     if values.command == 'start':
+        if values.episodes is not None:
+            from dsh_panel_targets import worklist
+            if (plan['mode'] != 'missing_episodes' or plan.get('enqueue') or values.enqueue_qbittorrent
+                    or values.episode is not None or values.scope or values.scope_stdin):
+                raise ValueError('episode_batch_is_check_only')
+            gaps = worklist(args.state, plan, max(values.episodes))['missing_episodes']
+            if not set(values.episodes).issubset(gaps):
+                raise ValueError('episode_not_missing')
         values.track_id, values.title = plan['trackId'], plan['title']
         values.intent = {'next_tracked': 'latest_regular', 'latest_regular': 'latest_regular',
                          'missing_episodes': 'specific_episode', 'specific_episode':'specific_episode', 'season_batch': 'season', 'movie': 'movie'}[plan['mode']]
@@ -567,9 +575,19 @@ def execute_search(args, plan):
         relaxed = review_policy(plan, True)
         if session['policy'] not in (expected, relaxed) or session['track_id'] not in {None, plan['trackId']}:
             raise ValueError('panel_search_scope_mismatch')
+        if session.get('episodes') is not None:
+            if plan['mode'] != 'missing_episodes' or plan.get('enqueue'):
+                raise ValueError('episode_batch_is_check_only')
+            if values.command == 'finish':
+                from dsh_panel_targets import worklist
+                gaps = worklist(args.state, plan, max(session['episodes']))['missing_episodes']
+                if any(str(n) not in session.get('checked_episodes', {}) and n not in gaps
+                       for n in session['episodes']):
+                    raise ValueError('episode_not_missing')
         # Reuse the inspected listings and details for the authorized second pass.
         if (values.command == 'close' and values.status in {'release_unqualified','subtitle_unqualified'}
                 and session['policy'] == expected and relaxed != expected and session.get('details')
+                and not (session['intent'] == 'specific_episode' and session.get('next_pages'))
                 and not session.get('errors') and not session.get('pending_views')):
             session['policy'] = relaxed
             current_run = search_flow.save(current_run / 'session.json', session, args.state).parent
@@ -615,7 +633,7 @@ def execute_search(args, plan):
             saved.setdefault('downloads', {})[accepted['info_hash']] = {'status': 'download_submitted'}
             atomic_json(file, saved)
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
-    return 6 if result.get('status') in {'review_required', 'search_incomplete'} else 0
+    return 6 if result.get('status') in {'review_required', 'search_incomplete', 'coverage_incomplete'} else 0
 
 
 def cli_error(error):

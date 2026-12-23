@@ -20,8 +20,10 @@ operation requires it.
 <!-- SHARED_SEARCH_FLOW -->
 
 For `missing_episodes`, first establish latest regular episode N, then use the
-wrapper's `targets --through N`. Search only returned gaps with `--episode N`;
-preserve partial finds. Package scopes retain the plan title/season/Bangumi ID
+wrapper's `targets --through N`. Search only returned gaps. Link-only plans can
+share one listing with `search start --episodes 1 3 4 --query "ALIAS"`. The panel
+records each validated find. For plans with downloads use `--episode N` per gap.
+Preserve partial finds. Package scopes retain the plan title/season/Bangumi ID
 from the returned context while independently verifying work kind and count.
 
 For a requested season or film, pass the best two to four independently reviewed

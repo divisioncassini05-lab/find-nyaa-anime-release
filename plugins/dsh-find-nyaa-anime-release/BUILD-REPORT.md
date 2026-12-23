@@ -1,3 +1,16 @@
+# Build verification for 0.2.17
+
+- Codex and DSH retain their own interactive search approval instructions.
+  Exact episode checks preserve open pages. Shared, link-only searches validate
+  each episode independently and preserve previous successes on a retry.
+  Tests covered intact titles, description reconstruction, changed metadata,
+  file and subtitle evidence, bounded output and the verbose fallback.
+- On Windows, 831 Codex Python tests, 957 DSH Python tests, 316 Node tests and
+  eight distribution checks passed. Each Python run skipped three checks and
+  excluded the live test. DSH emitted one unregistered live marker warning.
+  The DSH client rebuilt from the lockfile matched the tracked bundle.
+- Host dialogs, live downloads and real scheduler operations were not exercised.
+
 # Build verification: 0.2.16
 
 - The first interactive online search uses the host's approval flow when

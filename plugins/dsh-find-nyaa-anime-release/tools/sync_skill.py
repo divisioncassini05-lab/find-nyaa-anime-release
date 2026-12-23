@@ -159,7 +159,19 @@ def rebuild(source, output_root=None, *, emit=True):
         raise ValueError('Review panel routing after standalone scheduling guidance changed')
     search_guide = search_guide.replace('python -X utf8 scripts/search_flow.py',
         'python -X utf8 scripts/dsh_panel_run.py --plan-id ID search')
-    search_guide = search_guide.replace(' --track-id TRACK_ID --intent latest_regular', '')
+    search_guide = replace_once(search_guide, 'This example checks a tracked latest episode with interactive defaults.',
+                                'This example uses the bound plan.')
+    search_guide = replace_once(search_guide,
+        ' --track-id TRACK_ID --intent latest_regular --tier browse --want-zh --allow-upward-compatibility', '')
+    # The panel owns intent, saved constraints and the gap worklist. Do not teach
+    # its agent to resubmit independent interactive defaults on each episode.
+    search_guide, replaced = re.subn(
+        r'^## Interactive targets\n.*?(?=^## |\Z)', '',
+        search_guide, flags=re.MULTILINE | re.DOTALL)
+    if replaced != 1:
+        raise ValueError('Review panel policy and batch arguments after search guide change')
+    search_guide = replace_once(search_guide, 'Start with `--intent season` or `movie`, `--query`',
+                                'For a season or movie plan use `--query`')
     edit('references/panel-search.md', lambda text: replace_once(text, '<!-- SHARED_SEARCH_FLOW -->', search_guide))
     edit('SKILL.md', lambda text: replace_once(text,
         'Run commands from this skill directory. Read the matching workflow and load its\nsupporting references only when needed.',

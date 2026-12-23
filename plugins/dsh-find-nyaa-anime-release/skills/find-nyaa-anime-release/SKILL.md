@@ -67,61 +67,45 @@ Never request credentials in chat. Background runs do not show onboarding.
 | Client setup, Windows prompts, slow downloads or client exits | [client-readiness.md](references/client-readiness.md) |
 | Nyaa connection/TLS failures | [failure-recovery.md](references/failure-recovery.md#transport-recovery-boundaries) |
 
-## Source and selection
+## Selection
 
-- Anime series, complete seasons and anime movies use `https://nyaa.si` by
-  default. Other release sites require an explicit user request. Search engines
-  may locate Nyaa pages; official sites supply identity/airing evidence.
-- For interactive searches of airing/upcoming anime, use the saved defaults and
-  proceed through review and delivery. Default: `browse` (1–2 GiB per regular
-  episode), upward compatibility, Chinese subtitles as a soft preference.
-- For old/completed catalogue anime, review the candidates and offer 2–4 eligible
-  choices (fewer if fewer qualify), then deliver the user's choice. Explicit
-  authorization to use the default or a named candidate skips this choice step.
-  Scheduled runs use their saved policy; an old-work run without a saved selection
-  or default-selection authorization reports choices and stops before delivery.
-- Size is an eligibility constraint, not a quality score. Movies default to a
-  10 GiB minimum. Preserve explicit limits and required subtitles/audio. See
-  [quality-ranking.md](references/quality-ranking.md) for all tiers and comparison.
+- Use Nyaa for series, seasons and films unless the user requests another site.
+  Use search engines to locate Nyaa pages and official sources for identity/airing.
+- For airing or upcoming works use saved defaults and proceed through review
+  and delivery. Interactive defaults are browse (1–2 GiB per episode), upward
+  compatibility and optional Chinese subtitles. Films default to a 10 GiB floor.
+  Respect explicit bounds, subtitles and audio. Size alone cannot establish
+  quality. See [quality-ranking.md](references/quality-ranking.md) when needed.
+- Offer 2–4 eligible choices for old/completed works, fewer if necessary.
+  Await selection unless a candidate or default is authorized. Scheduled runs
+  follow saved policy and the same catalogue rule.
+- Use [search-flow.md](references/search-flow.md). Read every title and needed
+  detail, resolve numbering and compare alternatives. For multiple individual
+  episodes, share one check with `--episodes`. Use per-episode decisions. Read
+  more pages when coverage is uncertain.
 
-## Delivery and state
+## State and delivery
 
-- Bangumi authorization is entered only in the local setup window (manual file/env
-  configuration remains supported). Never ask for tokens in chat or claim cloud
-  sync without authorization. Read bangumi-sync.md for setup and writes.
-- Bangumi is an optional personal-library mirror, not a search/download authority.
-  The host-local record remains authoritative for the active `watching` list, next
-  episode and schedule. Bangumi may be read for the user's recorded library,
-  ratings, comments and recommendations without changing local tracking. Never let
-  its progress, collection status or availability override local targets, quality
-  or delivery decisions.
-- Bangumi writes are different: accepted regular-episode delivery counts as watched,
-  and explicit watched/finished or explicit collection-status instructions may write
-  back. Link-only and failed adds do not. Do not infer a sync request from a casual
-  mention or complaint; “put it on hold” and “drop it” are explicit, while “I do not
-  feel like watching it” is not.
-- Read-only Bangumi access may be used for a relevant list, history or recommendation
-  question. It must not be used merely because an unrelated title happened to appear
-  in ordinary conversation. Use bounded queries, not a full-library dump on every
-  resource search.
-- Keep found, accepted by the download client, downloaded and watched distinct.
-  Before a Bangumi write, confirm the account, exact work/season and requested
-  episode scope; never overwrite ratings/comments/tags. Report pending or partial
-  writes honestly and verify by readback. See bangumi-sync.md for host boundaries.
-- The Agent establishes identity, episode numbering and selection from complete
-  listings and details. Use [scripted search](references/search-flow.md); scripts
-  assemble reviews from semantic decisions. Every add needs fresh
-  validation and its matching process-local capability; raw magnets and serialized
-  pass reports cannot authorize delivery.
-- v3 is the local delivery ledger and Bangumi cache/outbox. Download runs automatically reconcile pending work by original hash.
-  Search and magnet-only requests skip client recovery. Only matching accepted receipts and committed
-  progress count as delivery. Cloud writes retry independently of downloads.
-  A scheduled run delivers at most one resource.
-- Check-only/link-only/no-download skips submission and progress changes. A missing
-  scheduled track is not recreated; completed tracks only finish scoped cleanup.
-  Confirm completion independently of download progress or expected end dates.
-- Keep evidence in the run directory returned by `watch.py workspace`. The retrieval
-  workflow owns cleanup; retain inputs needed by unfinished operations.
+- Local v3 owns watching, progress, scheduling, receipts and the Bangumi outbox.
+  Never let cloud data or outages change a target, policy or delivery.
+  Link-only and check-only skip submission, client recovery and progress writes.
+- Reconcile pending downloads by original hash. Every add requires fresh
+  validation and its process-local capability. A saved pass or magnet cannot
+  authorize submission. Delivery requires a matching accepted receipt and
+  committed progress. Distinguish found, accepted, downloaded and watched.
+- Scheduled runs deliver at most one release. Never recreate missing scheduled
+  tracks. Confirm completion independently of download progress and expected
+  dates. Completed records only finish scoped cleanup. Keep unfinished evidence
+  in the owned run. Let the workflow clean successful runs.
+- Read [bangumi-sync.md](references/bangumi-sync.md) for setup and writes.
+  Use bounded reads only for relevant library, rating, history or recommendation
+  requests. Never ask for tokens in chat. Use local setup or private file/env.
+- Accepted regular-episode delivery counts as watched for mirror sync. Explicit
+  watched, finished or collection instructions may also sync. Link-only, failed
+  adds and casual complaints cannot trigger writes. “Drop it” and “put it on
+  hold” are explicit. Verify account, work, season and episode scope. Preserve
+  ratings, comments and tags. Verify by readback, report partial or pending
+  writes and retry cloud work independently.
 
-For maintenance, use [architecture-v3.md](references/architecture-v3.md): isolated
-copies, captured pages and fake clients, with deployment hash checks.
+For maintenance follow [architecture-v3.md](references/architecture-v3.md).
+Use isolated copies, captured pages, fake clients and deployment hash checks.
